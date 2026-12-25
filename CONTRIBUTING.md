@@ -107,6 +107,9 @@ append-only consent ledger, and a server gate. Its UI is
   counts 0 rows, so 0 alone is not a lost claim.
 - **One active request per person is a unique `active_key`**, null once the request is over. The
   checks before the insert only give the better answer.
+- **No update or locking read searches a secondary index of the erasure requests inside a
+  transaction that also inserts there.** MySQL locks the gaps it searched, and two people asking
+  at once would deadlock. Read the ids first, then update by id.
 - **Each registrant erases in one transaction with its saved result and its audit row**; a
   failure leaves the request `partially_executed`, and a resume skips registrants already
   `done`. Executed, cancelled and closed requests never run again. Cancelling and closing touch
@@ -144,14 +147,21 @@ Pest 5 on a hand-built kernel (`tests/Support/TestApp.php`, no testbench), in-me
 `tests/Stubs/Inertia/Inertia.php` stands in for inertia-laravel's facade (autoload-dev only).
 `php tests/lint.php` lints every PHP file.
 
-- **Races use two real processes on one SQLite file** (`RaceTest`): a query listener in the test
+- **Races use two real processes on one database** (`RaceTest`): a query listener in the test
   starts `tests/Support/worker.php` at the exact point between a read and a write.
+- **CI runs the suite on PostgreSQL 17 and MySQL 8.4 too**, through `COMPLIANCE_TEST_DRIVER`
+  (`pgsql` or `mysql`), `_HOST`, `_PORT`, `_DATABASE`, `_USERNAME` and `_PASSWORD`. **The tests
+  drop every table there**, so `TestApp` takes only a database named `fancy_compliance_test_ci`.
+  Without those settings everything runs on SQLite, which has one writer and no row locks: look at
+  the two database jobs before you trust a change to a lock or a conditional update.
+- Write tests that hold on all three: order a read by a column, do not compare the key order of a
+  JSON column (MySQL sorts it), and do not quote identifiers in an expected query.
 - `ExportMemoryTest` builds real exports in a process with `memory_limit=128M`. Keep it passing
   when you change the default `max_bytes`.
 - `tests/Fixtures/database-0.1.2.sql` was written by running release 0.1.2, not by hand. Do not
   edit it; an upgrade test on a database we made up proves nothing.
 
 ```bash
-composer test     # Pest 5, hand-built Laravel kernel, in-memory SQLite
+composer test     # Pest 5, hand-built Laravel kernel, in-memory SQLite unless COMPLIANCE_TEST_* says otherwise
 composer lint
 ```

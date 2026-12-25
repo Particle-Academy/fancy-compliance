@@ -7,6 +7,7 @@ use FancyCompliance\DataRights\ExportWriter;
 use FancyCompliance\DataRights\SubjectKeys;
 use FancyCompliance\Facades\DataRights;
 use FancyCompliance\Tests\Support\NullBus;
+use FancyCompliance\Tests\Support\TestApp;
 use FancyCompliance\Tests\Support\User;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Events\QueryExecuted;
@@ -16,8 +17,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /*
- * Two things at once, for real: the test holds one connection to a SQLite
- * file, and a second PHP process opens its own and acts at the worst moment.
+ * Two things at once, for real: the test holds one connection to a database (a
+ * SQLite file, or a server in CI), and a second PHP process opens its own and
+ * acts at the worst moment. SQLite lets one of them write at a time, so only
+ * the servers show what a row lock does.
  */
 
 /** A kernel on a database file another process can open. */
@@ -36,17 +39,47 @@ function sharedApp(array $config = []): string
 /** @return array<string, mixed> what the other process said, plus its `exit` code */
 function elsewhere(string $db, string $action, array $input = []): array
 {
+    return start($db, $action, $input)();
+}
+
+/** Starts the other process and does not wait. @return Closure(): array<string, mixed> waits for it, and returns what it said */
+function start(string $db, string $action, array $input = []): Closure
+{
     $payload = base64_encode(json_encode(['db' => $db, 'now' => Carbon::now()->toDateTimeString(), 'action' => $action, ...$input], JSON_THROW_ON_ERROR));
     $process = proc_open([PHP_BINARY, dirname(__DIR__).'/Support/worker.php', $payload], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-    $out = stream_get_contents($pipes[1]);
-    $err = stream_get_contents($pipes[2]);
-    $exit = proc_close($process);
-    $result = json_decode((string) $out, true);
-    if (! is_array($result) && $exit === 0) {
-        throw new RuntimeException("The other process said: {$out}{$err}");
+
+    return function () use ($process, $pipes): array {
+        $out = stream_get_contents($pipes[1]);
+        $err = stream_get_contents($pipes[2]);
+        $exit = proc_close($process);
+        $result = json_decode((string) $out, true);
+        if (! is_array($result) && $exit === 0) {
+            throw new RuntimeException("The other process said: {$out}{$err}");
+        }
+
+        return ['exit' => $exit, ...($result ?? ['output' => $out.$err])];
+    };
+}
+
+/** Waits until the other process waits for a lock this one holds. SQLite cannot tell, so there it only gets the time to. */
+function otherIsWaiting(): bool
+{
+    if (TestApp::driver() === 'sqlite') {
+        usleep(1_500_000);
+
+        return true;
+    }
+    $waiting = TestApp::driver() === 'pgsql'
+        ? 'select count(*) as n from pg_locks where not granted'
+        : "select count(*) as n from information_schema.innodb_trx where trx_state = 'LOCK WAIT'";
+    for ($tries = 0; $tries < 50; $tries++) {
+        if ((int) DB::selectOne($waiting)->n > 0) {
+            return true;
+        }
+        usleep(150_000);
     }
 
-    return ['exit' => $exit, ...($result ?? ['output' => $out.$err])];
+    return false;
 }
 
 /** Runs `$then` once, right after the first query matching `$pattern`. */
@@ -54,7 +87,7 @@ function afterQuery(string $pattern, Closure $then): void
 {
     $done = false;
     DB::listen(function (QueryExecuted $query) use ($pattern, $then, &$done): void {
-        if (! $done && preg_match($pattern, $query->sql) === 1) {
+        if (! $done && preg_match($pattern, strtr($query->sql, '`', '"')) === 1) {
             $done = true;
             $then();
         }
@@ -202,6 +235,70 @@ it('records one deletion when two are requested at once, so cancelling it leaves
     runErasureDue(['--retry' => true]);
     expect(DB::table('notes')->count())->toBe(1);
 });
+
+it('makes a takeover wait for the registrant that is working, and then finds it has moved on', function (): void {
+    $db = sharedApp();
+    $ada = makeUser();
+    noteFor($ada);
+    $waited = null;
+    $other = null;
+    DataRights::register(registrant('app.notes', erase: function (SubjectKeys $k, ErasurePlan $p) use (&$waited, &$other, $db): void {
+        $p->delete('notes', DB::table('notes')->where('owner', (string) $k->get('user'))->delete());
+        // An hour goes by. To the other worker this one looks dead.
+        Carbon::setTestNow('2026-12-06 01:00:01');
+        $other = start($db, 'execute', ['id' => DB::table('fancy_compliance_erasure_requests')->value('id')]);
+        $waited = otherIsWaiting();
+    }));
+    $id = postErasure($ada)['body']['erasure']['id'];
+    Carbon::setTestNow('2026-12-06 00:00:00');
+
+    [$code] = runErasureDue();
+    $said = $other();
+
+    $view = http('GET', "/fancy-compliance/erasure/{$id}", null, [], $ada)['body']['erasure'];
+    expect($waited)->toBeTrue('the other worker took over without waiting')
+        ->and($said['exit'])->toBe(0)
+        ->and($code)->toBe(0)
+        ->and($view['status'])->toBe('executed')
+        ->and(array_column($view['registrants'], 'deleted', 'key')['app.notes'])->toBe(['notes' => 1])
+        ->and(DB::table('fancy_compliance_erasures')->where('registrant', 'app.notes')->pluck('event')->all())->toBe(['registrant_executed']);
+});
+
+it('answers erasure_pending to a second request that arrives before the first is committed', function (): void {
+    $db = sharedApp();
+    $ada = makeUser();
+    $waited = null;
+    $other = null;
+    afterQuery('/^insert into "fancy_compliance_erasure_requests"/', function () use (&$waited, &$other, $db): void {
+        $other = start($db, 'request-erasure');
+        $waited = otherIsWaiting();
+    });
+
+    $answer = postErasure($ada);
+    $said = $other();
+
+    expect($waited)->toBeTrue('the second request did not wait for the first')
+        ->and($answer['status'])->toBe(202)
+        ->and($said['error'] ?? $said)->toBe('erasure_pending')
+        ->and($said['erasure']['id'])->toBe($answer['body']['erasure']['id'])
+        ->and(DB::table('fancy_compliance_erasure_requests')->count())->toBe(1);
+});
+
+it('does not make one person\'s request wait for another\'s', function (): void {
+    $db = sharedApp();
+    $ada = makeUser('Ada');
+    $bob = makeUser('Bob');
+    $other = null;
+    afterQuery('/^insert into "fancy_compliance_erasure_requests"/', function () use (&$other, $db, $bob): void {
+        $other = elsewhere($db, 'request-erasure', ['user' => $bob->id]);
+    });
+
+    $answer = postErasure($ada);
+
+    expect($answer['status'])->toBe(202)
+        ->and($other['status'] ?? $other)->toBe('pending')
+        ->and(DB::table('fancy_compliance_erasure_requests')->count())->toBe(2);
+})->skip(TestApp::driver() === 'sqlite', 'SQLite has one writer at a time');
 
 it('records one export when two are requested at once', function (): void {
     $config = ['fancy-compliance.data_rights.exports.queue.enabled' => true];

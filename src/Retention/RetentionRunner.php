@@ -4,19 +4,24 @@ declare(strict_types=1);
 
 namespace FancyCompliance\Retention;
 
+use FancyCompliance\DataRights\FailureCode;
 use FancyCompliance\Events\RetentionPruned;
+use FancyCompliance\Support\Reporter;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Throwable;
 
 /**
  * Runs policies for a command and writes one line per policy. A failing policy
  * is reported and the rest still run; the result is false if any failed, so
- * the command exits non-zero. A scheduler that reads exit codes sees it.
+ * the command exits non-zero. A scheduler that reads exit codes sees it. A
+ * failure is printed as its class and SQLSTATE only: a message can hold a
+ * person's data. The whole exception goes to the host's error reporter.
  */
 final class RetentionRunner
 {
-    public function __construct(private readonly RetentionRegistry $registry, private readonly Dispatcher $events) {}
+    public function __construct(private readonly RetentionRegistry $registry, private readonly Dispatcher $events, private readonly Container $app) {}
 
     /** @param list<string> $keys */
     public function run(array $keys, bool $dryRun, Command $out): bool
@@ -27,7 +32,8 @@ final class RetentionRunner
                 $outcome = $this->registry->get($key)->run($dryRun);
             } catch (Throwable $e) {
                 $ok = false;
-                $out->error("{$key}: FAILED: {$e->getMessage()}");
+                Reporter::report($this->app, $e);
+                $out->error("{$key}: FAILED: ".FailureCode::of($e));
 
                 continue;
             }

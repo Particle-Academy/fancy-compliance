@@ -10,6 +10,7 @@ use FancyCompliance\DataRights\MissingSubjectKey;
 use FancyCompliance\DataRights\SubjectKeys;
 use FancyCompliance\Events\ErasureExecuted;
 use FancyCompliance\Facades\DataRights;
+use FancyCompliance\Tests\Support\TestApp;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -182,7 +183,8 @@ it('saves each registrant\'s result as it finishes', function (): void {
 
     postErasure(makeUser());
 
-    expect($seen)->toBe(['fancy-compliance.consents', 'app.notes']);
+    // In any order: MySQL sorts the keys of a JSON object.
+    expect($seen)->toEqualCanonicalizing(['fancy-compliance.consents', 'app.notes']);
 });
 
 it('rolls a registrant\'s work back when its result cannot be saved, so a retry counts it', function (): void {
@@ -190,13 +192,23 @@ it('rolls a registrant\'s work back when its result cannot be saved, so a retry 
     $ada = makeUser();
     seedConsents($ada);
     // The process dies as the audit row of the first registrant is written.
-    DB::unprepared("create trigger die before insert on fancy_compliance_erasures when new.event = 'registrant_executed' and new.registrant = 'fancy-compliance.consents' begin select raise(abort, 'killed'); end");
+    $row = "new.event = 'registrant_executed' and new.registrant = 'fancy-compliance.consents'";
+    foreach (match (TestApp::driver()) {
+        'pgsql' => [
+            "create or replace function die() returns trigger language plpgsql as 'begin raise exception ''killed''; end'",
+            "create trigger die before insert on fancy_compliance_erasures for each row when ({$row}) execute function die()",
+        ],
+        'mysql' => ["create trigger die before insert on fancy_compliance_erasures for each row begin if {$row} then signal sqlstate '45000' set message_text = 'killed'; end if; end"],
+        default => ["create trigger die before insert on fancy_compliance_erasures when {$row} begin select raise(abort, 'killed'); end"],
+    } as $sql) {
+        DB::unprepared($sql);
+    }
     try {
         postErasure($ada);
     } catch (Throwable) {
     }
     expect(rekeyedRows())->toBe(0);
-    DB::unprepared('drop trigger die');
+    DB::unprepared('drop trigger die'.(TestApp::driver() === 'pgsql' ? ' on fancy_compliance_erasures' : ''));
 
     Carbon::setTestNow('2026-11-05 14:00:00');
     runErasureDue(['--retry' => true]);
@@ -291,7 +303,7 @@ it('records a failure as its class and SQLSTATE, never the message, which holds 
     postErasure(makeUser());
 
     expect(auditErrors())->toBe([
-        'app.mail' => QueryException::class.' SQLSTATE[HY000]',
+        'app.mail' => QueryException::class.' SQLSTATE['.noTableState().']',
         'app.anonymous' => 'RuntimeException@anonymous',
     ])->and(json_encode(DB::table('fancy_compliance_erasures')->get()))->not->toContain('ada@example.com');
 });
@@ -370,8 +382,9 @@ it('writes created_at back when it re-keys, for a column that updates itself', f
     seedConsents($ada);
     $updates = [];
     DB::listen(function ($query) use (&$updates): void {
-        if (str_starts_with($query->sql, 'update "fancy_compliance_consents"')) {
-            $updates[] = $query->sql;
+        $sql = strtr($query->sql, '`', '"');
+        if (str_starts_with($sql, 'update "fancy_compliance_consents"')) {
+            $updates[] = $sql;
         }
     });
 

@@ -12,6 +12,7 @@ use FancyCompliance\Tests\Support\TestApp;
 use FancyCompliance\Tests\Support\User;
 use Illuminate\Console\Command;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
@@ -34,6 +35,7 @@ uses()->beforeEach(function (): void {
     Inertia\Inertia::$shareCalls = [];
 })->afterEach(function (): void {
     Carbon::setTestNow();
+    TestApp::close();
     // Blade::render() caches its view names statically, against the previous kernel's view factory.
     Component::flushCache();
     Component::forgetFactory();
@@ -248,6 +250,41 @@ function downloadPath(array $view): string
     expect($view['download'])->toBeArray();
 
     return $view['download']['url'];
+}
+
+/** What reaches the host's error reporter from now on. @return ArrayObject<int, Throwable> */
+function reportedErrors(): ArrayObject
+{
+    $reported = new ArrayObject;
+    app()->instance(ExceptionHandler::class, new class($reported) implements ExceptionHandler
+    {
+        public function __construct(private ArrayObject $reported) {}
+
+        public function report(Throwable $e): void
+        {
+            $this->reported->append($e);
+        }
+
+        public function shouldReport(Throwable $e): bool
+        {
+            return true;
+        }
+
+        public function render($request, Throwable $e): never
+        {
+            throw $e;
+        }
+
+        public function renderForConsole($output, Throwable $e): void {}
+    });
+
+    return $reported;
+}
+
+/** The SQLSTATE of a query on a table that does not exist. */
+function noTableState(): string
+{
+    return ['pgsql' => '42P01', 'mysql' => '42S02'][TestApp::driver()] ?? 'HY000';
 }
 
 /** The recorded failure of each registrant. @return array<string, string> */

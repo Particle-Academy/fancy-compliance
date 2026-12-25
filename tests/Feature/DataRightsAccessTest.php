@@ -5,6 +5,7 @@ declare(strict_types=1);
 use FancyCompliance\Console\RetentionCommand;
 use FancyCompliance\DataRights\DataSubject;
 use FancyCompliance\Facades\DataRights;
+use FancyCompliance\Retention\InvalidRetentionPolicy;
 use FancyCompliance\Tests\Support\User;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Http\Request;
@@ -88,10 +89,12 @@ it('fails a policy whose days overflow, rather than reading them as some other n
     makeRequest('POST', '/', [], makeUser());
     consent()->record([], 'banner');
     consent()->record(['analytics'], 'banner');
+    $reported = reportedErrors();
 
     [$code, $output] = runCommand(RetentionCommand::class);
 
     expect($code)->toBe(1)
-        ->and($output)->toContain('365000')
+        ->and($output)->toContain('fancy-compliance.ledger: FAILED: '.InvalidRetentionPolicy::class)
+        ->and($reported[0]->getMessage())->toContain('365000')
         ->and(ledgerRows())->toHaveCount(2);
 })->with([str_repeat('9', 20), str_repeat('9', 400), '365001']);

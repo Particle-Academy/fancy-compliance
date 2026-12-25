@@ -9,7 +9,9 @@ use FancyCompliance\Facades\Retention;
 use FancyCompliance\Retention\InvalidRetentionPolicy;
 use FancyCompliance\Retention\RetentionOutcome;
 use FancyCompliance\Retention\RetentionPolicy;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 
@@ -190,6 +192,23 @@ it('fails loudly on an unknown --only key and runs nothing', function (): void {
         ->and(ledgerRows())->toHaveCount(2);
 });
 
+it('prints a failure as its class and SQLSTATE, and gives the message to the error reporter only', function (): void {
+    complianceApp();
+    $reported = reportedErrors();
+    Retention::policy('host.audit', days: 1, prune: fn (): int => throw new RuntimeException('no store for ada@example.com'));
+    Retention::policy('host.mail', days: 1, prune: fn (): int => DB::table('subscribers')->where('email', 'ada@example.com')->delete());
+
+    [$code, $output] = runRetention();
+
+    expect($code)->toBe(1)
+        ->and($output)->toContain('host.audit: FAILED: RuntimeException')
+        ->and($output)->toContain('host.mail: FAILED: '.QueryException::class.' SQLSTATE['.noTableState().']')
+        ->and($output)->not->toContain('ada@example.com')
+        ->and($output)->not->toContain('subscribers')
+        ->and($reported)->toHaveCount(2)
+        ->and($reported[0]->getMessage())->toBe('no store for ada@example.com');
+});
+
 it('reports a failing policy, still runs the others, and exits non-zero', function (): void {
     complianceApp(['fancy-compliance.retention.days' => 30]);
     seedOldLedger();
@@ -199,7 +218,7 @@ it('reports a failing policy, still runs the others, and exits non-zero', functi
 
     expect($code)->toBe(1)
         ->and($output)->toContain('host.broken')
-        ->and($output)->toContain('disk on fire')
+        ->and($output)->toContain('RuntimeException')
         ->and(ledgerRows())->toHaveCount(1);
 });
 

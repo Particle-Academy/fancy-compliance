@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 /*
  * A second process, for the tests about two things happening at once: it opens
- * its own connection to the parent's SQLite file and does one thing. Input is
+ * its own connection to the parent's database (a SQLite file, or the server the
+ * environment names) and does one thing. Input is
  * JSON on the command line (base64), output one line of JSON.
  *
  * `php worker.php <base64 of {db, now, config, action, ...}>`

@@ -77,12 +77,18 @@ final class ErasureService
         // Resolved now, because the account these are read from may be gone by the time a retry runs.
         $keys = $this->rights->keysFor($target);
 
+        $hashes = $this->openHashes($target);
+        // Unfinished, and not found above: made under an erasure key that is not the one set now. Read first and
+        // updated by id: an update that searched the index would lock its gaps on MySQL, and two people asking at
+        // once would wait for each other until one failed.
+        $older = ErasureRequest::query()->whereIn('subject_hash', $hashes)->pluck('id')->all();
+
         try {
-            $request = $this->db()->transaction(function () use ($target, $keys, $pseudonym, $now, $grace): ErasureRequest {
+            $request = $this->db()->transaction(function () use ($target, $keys, $pseudonym, $now, $grace, $hashes, $older): ErasureRequest {
                 $id = Pseudonyms::id();
-                $hashes = $this->openHashes($target);
-                // Unfinished, and not found above: made under an erasure key that is not the one set now.
-                ErasureRequest::query()->whereIn('subject_hash', $hashes)->update(['superseded_by' => $id]);
+                if ($older !== []) {
+                    ErasureRequest::query()->whereIn('id', $older)->whereNotNull('subject_hash')->update(['superseded_by' => $id]);
+                }
                 $request = ErasureRequest::query()->create([
                     'id' => $id,
                     'pseudonym' => $pseudonym,
@@ -412,7 +418,7 @@ final class ErasureService
         $key = $registrant->key();
         $version = null;
         try {
-            $version = substr($registrant->version(), 0, 64);
+            $version = mb_substr($registrant->version(), 0, 64);
             $plan = new ErasurePlan($request->pseudonym, $this->rights->config()->reasonMaxLength());
             // One transaction for the work, the result and the audit row: a crash leaves all three or none.
             $this->underClaim($request, $claim, function () use ($request, $registrant, $keys, $plan, $key, $version): array {

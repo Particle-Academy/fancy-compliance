@@ -119,15 +119,79 @@ jobs:
       - name: Validate Composer manifest
         run: composer validate --strict
 
+  # The same suite on the two servers. SQLite has one writer and no row locks, so
+  # it proves little about either. Official images, approved for test jobs only.
+  database:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - driver: pgsql
+            image: postgres:17
+            port: 5432
+            username: postgres
+            health: pg_isready
+          - driver: mysql
+            image: mysql:8.4
+            port: 3306
+            username: root
+            health: mysqladmin ping --protocol=tcp --password=only-for-this-job
+    name: Database ${{ matrix.driver }}
+    services:
+      database:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_PASSWORD: only-for-this-job
+          POSTGRES_DB: fancy_compliance_test_ci
+          MYSQL_ROOT_PASSWORD: only-for-this-job
+          MYSQL_DATABASE: fancy_compliance_test_ci
+        ports:
+          - ${{ matrix.port }}:${{ matrix.port }}
+        options: >-
+          --health-cmd "${{ matrix.health }}"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+          extensions: mbstring, dom, zip, pdo_sqlite, pdo_pgsql, pdo_mysql
+        env:
+          update: true # latest patch, not the runner's preinstalled one
+      - name: Floor PHP at the PHP2Shell-patched release (CVE-2026-109618/109619)
+        run: php -r '$v=$argv[1]??PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION.".".PHP_RELEASE_VERSION; $f=["8.5"=>"8.5.12","8.4"=>"8.4.27","8.3"=>"8.3.36","8.2"=>"8.2.35"][implode(".",array_slice(explode(".",$v),0,2))]??(version_compare($v,"8.6",">=")?"8.6":"8.2.35"); if(version_compare($v,$f,"<")){echo "::error::PHP $v is below the PHP2Shell floor $f".PHP_EOL;exit(1);} echo "PHP $v >= PHP2Shell floor $f".PHP_EOL;'
+
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-interaction --no-progress
+
+      # TestApp drops every table, and refuses any database not named fancy_compliance_test_ci.
+      - name: Run tests
+        env:
+          COMPLIANCE_TEST_DRIVER: ${{ matrix.driver }}
+          COMPLIANCE_TEST_HOST: 127.0.0.1
+          COMPLIANCE_TEST_PORT: ${{ matrix.port }}
+          COMPLIANCE_TEST_DATABASE: fancy_compliance_test_ci
+          COMPLIANCE_TEST_USERNAME: ${{ matrix.username }}
+          COMPLIANCE_TEST_PASSWORD: only-for-this-job
+        run: vendor/bin/pest --colors=always
+
   # Rulesets require the literal "build" check. Keep the matrix labels and
   # require every step above.
   build:
     name: build
-    needs: test
+    needs: [test, database]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require all PHP checks
         env:
           TEST_RESULT: ${{ needs.test.result }}
-        run: test "$TEST_RESULT" = success
+          DATABASE_RESULT: ${{ needs.database.result }}
+        run: test "$TEST_RESULT" = success && test "$DATABASE_RESULT" = success

@@ -222,7 +222,7 @@ it('executes a due request: each registrant deletes, anonymises and retains exac
     $byKey = array_column($view['registrants'], null, 'key');
     expect($view['status'])->toBe('executed')
         ->and($view['executedAt'])->toBe('2026-12-05T12:00:00Z')
-        ->and($byKey['app.notes'])->toBe([
+        ->and($byKey['app.notes'])->toEqual([
             'key' => 'app.notes',
             'status' => 'done',
             'deleted' => ['notes' => 1],
@@ -327,7 +327,7 @@ it('keeps a hash-chained log unchanged, records why, and the chain still verifie
 
         return true;
     };
-    $snapshot = DB::table('audit_chain')->get()->all();
+    $snapshot = DB::table('audit_chain')->orderBy('id')->get()->all();
     DataRights::register(registrant('app.chain', erase: fn (SubjectKeys $k, ErasurePlan $p) => $p->retain(
         'audit_chain',
         DB::table('audit_chain')->where('actor', (string) $k->get('user'))->count(),
@@ -338,8 +338,8 @@ it('keeps a hash-chained log unchanged, records why, and the chain still verifie
 
     $byKey = array_column($view['registrants'], null, 'key');
     expect($verify())->toBeTrue()
-        ->and(DB::table('audit_chain')->get()->all())->toEqual($snapshot)
-        ->and($byKey['app.chain']['retained'])->toBe([['table' => 'audit_chain', 'rows' => 3, 'reason' => 'Hash-chained audit log: rewriting a row breaks its verification.', 'rekeyed' => false]]);
+        ->and(DB::table('audit_chain')->orderBy('id')->get()->all())->toEqual($snapshot)
+        ->and($byKey['app.chain']['retained'])->toEqual([['table' => 'audit_chain', 'rows' => 3, 'reason' => 'Hash-chained audit log: rewriting a row breaks its verification.', 'rekeyed' => false]]);
 });
 
 it('is a no-op when an executed request runs again', function (): void {

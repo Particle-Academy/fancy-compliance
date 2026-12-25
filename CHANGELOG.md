@@ -127,6 +127,10 @@ served until you register a subject resolver. What to do:
   date, so `migrate` created the table twice and failed. **Consumer action:** none, unless your
   own scripts call `vendor:publish --tag=fancy-compliance-migrations`: remove that line. A copy
   you already have is used in place of the package's.
+- **`fancy-compliance:retention` and `:prune` print a failed policy as its class and SQLSTATE
+  only.** The message can hold a person's data, so the whole exception goes to your error
+  reporter instead. **Consumer action:** none, unless you read the command's output for the
+  message: read your error log.
 - **Retention days above 365000 fail the policy** instead of overflowing. **Consumer action:**
   none, unless you wrote a huge number to mean "forever": use null.
 - **`fancy-compliance:retention` also runs `fancy-compliance.exports`.** **Consumer action:**
@@ -139,6 +143,7 @@ served until you register a subject resolver. What to do:
   packages register policies.
 - **Docs:** `AGENTS.md` is now the guide to using this package (install, its entries on the Fancy MCP catalog server, API essentials, traps). The contributor notes it held moved to `CONTRIBUTING.md`, and `CLAUDE.md` is now a symlink to it. The README points to the MCP server and to `AGENTS.md`. No code changed; nothing to do.
 - CI: re-pin org third-party allowlist to 2614224
+- CI: the test suite also runs on PostgreSQL 17 and MySQL 8.4. No code for consumers.
 
 ## [0.1.3] - 2026-12-25
 
