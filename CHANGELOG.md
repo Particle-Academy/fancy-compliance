@@ -14,6 +14,20 @@ Council change **CC-fancy-0038**, phases 1 to 4 (consent history, retention, exp
 the owner. These are mechanisms that can support a host's obligations; they promise no
 compliance with any law. Have it reviewed by a lawyer before relying on it.
 
+**Upgrading from 0.1.x.** Your consent rows and your code keep working, and nothing new is
+served until you register a subject resolver. What to do:
+
+1. Run `php artisan migrate`. It adds three tables and does not touch the consent ledger.
+2. If you published the consent migration and `migrate` has been failing since with "table
+   already exists", delete your copy: the package's own had already made the table. Any other
+   copy can stay; it is used in place of the package's.
+3. If people sign in on more than one guard, set `fancy-compliance.guard`.
+4. To turn exports and erasures on, in this order: register `DataRights::subjects()`, and
+   `resolveFor()` if your consent rows are not under the same id; register a registrant for
+   every table of yours that holds personal data; set `FANCY_COMPLIANCE_ERASURE_KEY` and back
+   it up; schedule `fancy-compliance:erasure-due --retry` hourly; put `password.confirm` or
+   your own check in front of the two requests; add a throttle to `routes.middleware`.
+
 ### Added
 
 - **Consent history.** `Consent::history($request = null, $limit = null, $before = null)`
@@ -47,26 +61,38 @@ compliance with any law. Have it reviewed by a lawyer before relying on it.
   and `GET {prefix}/exports/{id}/download?token=`, contract in `docs/data-rights-protocol.md`.
   JSON always; ZIP (manifest with SHA-256 per file, attached files) when `ext-zip` is
   loaded. A download needs the authenticated subject AND a single-use token; there is no
-  unauthenticated link. Files are encrypted with the app key and deleted after
-  `exports.ttl_hours` (24). One pending export per subject, `exports.per_day` (3),
-  `max_bytes`, `max_files`; optional queue (`Jobs\BuildExport`). Events `ExportRequested`,
-  `ExportReady`, `ExportFailed`, `ExportDownloaded`.
+  unauthenticated link. Files are encrypted with the app key and stop being downloadable after
+  `exports.ttl_hours` (24). **Expired files are deleted by `fancy-compliance:erasure-due` or
+  `fancy-compliance:retention`, or when the person next reads their exports; schedule one of
+  the two.** One pending export per subject, `exports.per_day` (3), `max_bytes` (20 MB, which
+  works at a `memory_limit` of 128M), `max_files`, `list_limit` (10); optional queue
+  (`Jobs\BuildExport`). One pending longer than `pending_minutes` (60) counts as failed. No
+  export is made while the person is being erased. Events `ExportRequested`, `ExportReady`,
+  `ExportFailed`, `ExportDownloaded`.
 - **Staged deletion** (phase 4). `GET|POST {prefix}/erasure`, `GET {prefix}/erasure/{id}`,
   `POST {prefix}/erasure/{id}/cancel`. A grace period (`erasure.grace_days`, 30, 0 allowed),
   cancel until then, then each registrant deletes, anonymises or retains with a reason, each
-  in its own transaction; a failure leaves the request `partially_executed`, resumable with
-  `fancy-compliance:erasure-due --retry`. Schedule `fancy-compliance:erasure-due`. Hooks
-  `DataRights::blockErasure()` and `onErasureRequested()`; events `ErasureRequested`,
-  `ErasureCancelled`, `ErasureExecuted`.
+  in its own transaction together with its saved result; a failure, or a registrant that is no
+  longer registered, leaves the request `partially_executed`. **Schedule
+  `fancy-compliance:erasure-due --retry`**, which runs the due ones and resumes those. One
+  unfinished request per subject; a request stopped for `erasure.stale_minutes` (60) is picked
+  up again. Hooks `DataRights::blockErasure()` (asked again just before executing) and
+  `onErasureRequested()`; events `ErasureRequested`, `ErasureCancelled` and `ErasureExecuted`,
+  which carries what each registrant did.
 - **`fancy_compliance_erasures`**, an append-only audit trail naming the subject only by an
   HMAC pseudonym keyed with **`FANCY_COMPLIANCE_ERASURE_KEY`** (32 bytes or more). Without
-  the key, erasure answers 503 and records nothing. Request state is in
+  the key, erasure answers 503 and records nothing; with a different one, open requests are
+  held until the old key is back. Failures are recorded as a class and SQLSTATE, never the
+  message. Request state is in
   `fancy_compliance_erasure_requests`, export requests in `fancy_compliance_exports`.
 - **Registrants.** `DataRights::register(DataRegistrant)`: each package's (and the host's)
   exporter and anonymiser. This package registers `fancy-compliance.consents` and
-  `fancy-compliance.exports` first. On erasure the consent ledger is, by default, kept as
+  `fancy-compliance.exports` first. **Read identifiers with `SubjectKeys::require()`**, which
+  throws for a missing key; a null from `get()` in a query matches other people's rows. Large
+  tables go through `ExportWriter::rows()`, one row at a time. On erasure the consent ledger is, by default, kept as
   evidence and re-keyed to the pseudonym, along with the guest rows a login linked
-  (`erasure.consents` = `pseudonymise`); `delete` removes it instead.
+  (`erasure.consents` = `pseudonymise`); `delete` removes it instead. The export holds the same
+  rows. Guest rows of a browser two accounts signed in from are left alone and listed as kept.
 - **Re-authentication before requesting an export or an erasure, on by default**
   (`data_rights.reauth.required`, `window_minutes` 10). The default reads Laravel's
   `password.confirm` timestamp; `DataRights::confirmRecent()` takes the host's own check.
@@ -78,6 +104,13 @@ compliance with any law. Have it reviewed by a lawyer before relying on it.
 
 ### Changed
 
+- **The migrations are no longer published** (the `fancy-compliance-migrations` tag is gone).
+  They ran from the package and could be published as well, and a published copy gets a new
+  date, so `migrate` created the table twice and failed. **Consumer action:** none, unless your
+  own scripts call `vendor:publish --tag=fancy-compliance-migrations`: remove that line. A copy
+  you already have is used in place of the package's.
+- **Retention days above 365000 fail the policy** instead of overflowing. **Consumer action:**
+  none, unless you wrote a huge number to mean "forever": use null.
 - **`fancy-compliance:retention` also runs `fancy-compliance.exports`.** **Consumer action:**
   run the new migration (`php artisan migrate`). Nothing else: the policy only touches the
   new exports table.

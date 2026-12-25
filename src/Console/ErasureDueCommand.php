@@ -4,18 +4,29 @@ declare(strict_types=1);
 
 namespace FancyCompliance\Console;
 
+use FancyCompliance\DataRights\ErasureHeld;
 use FancyCompliance\DataRights\ErasureService;
+use FancyCompliance\DataRights\ExportService;
+use FancyCompliance\DataRights\FailureCode;
 use FancyCompliance\Models\ErasureRequest;
+use FancyCompliance\Support\Reporter;
 use Illuminate\Console\Command;
+use Throwable;
 
 /**
- * Executes every erasure request whose grace period has ended. Schedule it
- * (`Schedule::command('fancy-compliance:erasure-due')->hourly()`).
+ * Executes every erasure request whose grace period has ended, and deletes
+ * export files past their time to live. Schedule it
+ * (`Schedule::command('fancy-compliance:erasure-due --retry')->hourly()`).
  *
- * Exits non-zero while any request is partially executed, so a scheduler that
- * reads exit codes sees it; `--retry` runs those again (only the registrants
- * that failed). `--dry-run` lists what is due, with each registrant's row
- * count, and changes nothing.
+ * `--retry` also resumes requests that stopped part-way (only the registrants
+ * that did not finish); one that another worker is running now is left alone.
+ * `--dry-run` lists what is due, with each registrant's row count, and changes
+ * nothing.
+ *
+ * Exits non-zero while any request is unfinished, was held, or could not run,
+ * and when an export file could not be deleted. One bad request does not stop
+ * the others. Failures are printed as a class name, never as the message,
+ * which can carry the person's data; the full one goes to your error reporter.
  */
 final class ErasureDueCommand extends Command
 {
@@ -23,42 +34,86 @@ final class ErasureDueCommand extends Command
         {--dry-run : List the due requests and what each registrant holds; change nothing}
         {--retry : Also resume requests that stopped part-way}';
 
-    protected $description = 'Execute the erasure requests whose grace period has ended';
+    protected $description = 'Execute the erasure requests whose grace period has ended, and delete expired export files';
 
-    public function handle(ErasureService $erasure): int
+    public function handle(ErasureService $erasure, ExportService $exports): int
     {
-        $due = $erasure->due();
         if ((bool) $this->option('dry-run')) {
-            $this->info('Dry run: nothing is changed.');
-            foreach ($due as $request) {
-                $this->line("{$request->id}: due ".$request->due_at->utc()->format('Y-m-d\TH:i:s\Z'));
-                foreach ($erasure->holdingsFor($request) as $key => $rows) {
-                    $this->line("  {$key}: {$rows}");
-                }
-            }
-            if ($due === []) {
-                $this->line('Nothing is due.');
-            }
-
-            return self::SUCCESS;
+            return $this->dryRun($erasure, $exports);
         }
 
-        $run = $due;
+        $ok = $this->attempt('Export files', function () use ($exports): void {
+            $files = $exports->expireFiles(false);
+            if ($files > 0) {
+                $this->line("Export files: deleted {$files} past their time to live");
+            }
+        });
+
+        $run = $erasure->due();
         if ((bool) $this->option('retry')) {
             $run = [...$run, ...$erasure->unfinished()];
         }
         foreach ($run as $request) {
-            $result = $erasure->execute($request->id, force: $request->status !== ErasureRequest::PENDING);
-            $this->line("{$request->id}: ".($result?->status ?? 'missing'));
+            $ok = $this->attempt($request->id, function () use ($erasure, $request): void {
+                $result = $erasure->execute($request->id, force: $request->status !== ErasureRequest::PENDING);
+                $blocked = $result?->status === ErasureRequest::PENDING;
+                $this->line("{$request->id}: ".($result?->status ?? 'missing').($blocked ? ' (blocked by the host; it is asked again next run)' : ''));
+                foreach ($result === null || $result->status === ErasureRequest::CANCELLED ? [] : $erasure->missingRegistrants($result) as $key) {
+                    $this->error("{$request->id}: [{$key}] is not registered any more, so its data was not erased. Register it again and run with --retry.");
+                }
+            }) && $ok;
         }
 
         $unfinished = $erasure->unfinished();
         if ($unfinished !== []) {
-            $this->error(count($unfinished).' erasure request(s) are partially executed. The failures are in fancy_compliance_erasures; fix them and run with --retry.');
+            $this->error(count($unfinished).' erasure request(s) are partially executed or stopped part-way. The failures are in fancy_compliance_erasures; fix them and run with --retry.');
 
             return self::FAILURE;
         }
 
-        return self::SUCCESS;
+        return $ok ? self::SUCCESS : self::FAILURE;
+    }
+
+    private function dryRun(ErasureService $erasure, ExportService $exports): int
+    {
+        $this->info('Dry run: nothing is changed.');
+        $due = $erasure->due();
+        $ok = true;
+        foreach ($due as $request) {
+            $this->line("{$request->id}: due ".$request->due_at->utc()->format('Y-m-d\TH:i:s\Z'));
+            $ok = $this->attempt($request->id, function () use ($erasure, $request): void {
+                foreach ($erasure->holdingsFor($request) as $key => $rows) {
+                    $this->line("  {$key}: {$rows}");
+                }
+                foreach ($erasure->missingRegistrants($request) as $key) {
+                    $this->error("  {$key}: not registered any more");
+                }
+            }) && $ok;
+        }
+        if ($due === []) {
+            $this->line('Nothing is due.');
+        }
+        $files = $exports->expireFiles(true);
+        if ($files > 0) {
+            $this->line("Export files past their time to live: {$files}");
+        }
+
+        return $ok ? self::SUCCESS : self::FAILURE;
+    }
+
+    private function attempt(string $what, callable $do): bool
+    {
+        try {
+            $do();
+
+            return true;
+        } catch (ErasureHeld $e) {
+            $this->error("{$what}: not run. {$e->getMessage()}");
+        } catch (Throwable $e) {
+            Reporter::report($this->laravel, $e);
+            $this->error("{$what}: FAILED: ".FailureCode::of($e));
+        }
+
+        return false;
     }
 }

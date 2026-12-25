@@ -61,6 +61,7 @@ it('accepts Laravel\'s password confirmation within the window, and not after it
 
     expect(postWithSession('/fancy-compliance/exports', $ada, null))->toBe(423)
         ->and(postWithSession('/fancy-compliance/exports', $ada, $now - 11 * 60))->toBe(423)
+        ->and(postWithSession('/fancy-compliance/exports', $ada, $now + 60))->toBe(423) // a time that has not come yet proves nothing
         ->and(postWithSession('/fancy-compliance/exports', $ada, $now - 9 * 60))->toBe(202);
 });
 
@@ -94,7 +95,6 @@ it('does not ask for it to read status, download, or cancel', function (): void 
     config(['fancy-compliance.data_rights.reauth.required' => true]);
 
     $list = http('GET', '/fancy-compliance/exports', null, [], $ada);
-    // Reading the list issued a fresh token; the one from the POST is spent.
     expect($list['status'])->toBe(200)
         ->and(rawHttp('GET', $list['body']['exports'][0]['download']['url'], $ada)['status'])->toBe(200)
         ->and(http('POST', '/fancy-compliance/erasure/'.$erasure['id'].'/cancel', [], [], $ada)['status'])->toBe(200);

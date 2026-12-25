@@ -40,8 +40,9 @@ final class TestApp
      * @param  array<string, mixed>  $config  dotted keys merged over the defaults
      * @param  array<string, list<string>>|null  $kernelGroups  when given, a real HTTP kernel
      *                                                          owns the middleware groups, as in a Laravel 11+ app
+     * @param  bool  $attach  join a database and disk another process made, instead of making fresh ones
      */
-    public static function boot(array $config = [], string $env = 'testing', ?array $kernelGroups = null): Application
+    public static function boot(array $config = [], string $env = 'testing', ?array $kernelGroups = null, bool $attach = false): Application
     {
         $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'fancy-compliance-tests';
         foreach (['/config', '/views', '/compiled', '/lang'] as $dir) {
@@ -51,8 +52,10 @@ final class TestApp
         }
         // A fresh private disk per boot, so no export file leaks between tests.
         $storage = self::storagePath();
-        self::wipe($storage);
-        mkdir($storage, 0777, true);
+        if (! $attach) {
+            self::wipe($storage);
+            mkdir($storage, 0777, true);
+        }
         $app = new Application($base);
         $app->useConfigPath($base.'/config');
         $app->useLangPath($base.'/lang');
@@ -66,7 +69,7 @@ final class TestApp
             'database' => ['default' => 'sqlite', 'connections' => ['sqlite' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => true]]],
             'session' => ['driver' => 'array', 'lifetime' => 120, 'expire_on_close' => false, 'encrypt' => false, 'cookie' => 'test_session', 'path' => '/', 'domain' => null, 'secure' => false, 'http_only' => true, 'same_site' => 'lax', 'lottery' => [0, 100]],
             'view' => ['paths' => [$base.'/views'], 'compiled' => $base.'/compiled'],
-            'filesystems' => ['default' => 'local', 'disks' => ['local' => ['driver' => 'local', 'root' => $storage, 'throw' => true]]],
+            'filesystems' => ['default' => 'local', 'disks' => ['local' => ['driver' => 'local', 'root' => $storage, 'throw' => false]]],
             'logging' => ['default' => 'null', 'channels' => ['null' => ['driver' => 'monolog', 'handler' => NullHandler::class]]],
         ]);
         foreach ($config as $key => $value) {
@@ -95,11 +98,13 @@ final class TestApp
             $repository->set($key, $value);
         }
 
-        self::migrate(dirname(__DIR__, 2).'/database/migrations');
-        Schema::create('users', function (Blueprint $table): void {
-            $table->id();
-            $table->string('name');
-        });
+        if (! $attach) {
+            self::migrate(dirname(__DIR__, 2).'/database/migrations');
+            Schema::create('users', function (Blueprint $table): void {
+                $table->id();
+                $table->string('name');
+            });
+        }
         $app->boot();
 
         return $app;

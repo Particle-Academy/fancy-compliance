@@ -142,12 +142,19 @@ final class DataRightsManager
         return $this->subjects !== null;
     }
 
+    /**
+     * Who the host says is asking. The resolver gets a copy of the request
+     * whose `$request->user()` reads the guard consent is recorded for
+     * (`fancy-compliance.guard`, or the default the app booted with), so
+     * somebody signed in on another guard is not taken for the person with
+     * the same id. `$request->user('other')` still reads the guard it names.
+     */
     public function subjectFor(Request $request): ?DataSubject
     {
         if ($this->subjects === null) {
             return null;
         }
-        $subject = ($this->subjects)($request);
+        $subject = ($this->subjects)($this->consent->pinToConsentGuard($request));
         if ($subject !== null && ! $subject instanceof DataSubject) {
             throw new UnexpectedValueException('The DataRights subject resolver must return a DataSubject or null.');
         }
@@ -194,7 +201,7 @@ final class DataRightsManager
         }
         $reason = is_string($reason) ? trim($reason) : '';
 
-        return [true, $reason === '' ? null : mb_substr($reason, 0, 500)];
+        return [true, $reason === '' ? null : mb_substr($reason, 0, $this->config()->reasonMaxLength())];
     }
 
     /** @internal */
@@ -254,7 +261,7 @@ final class DataRightsManager
     {
         $exports = $this->app->make(ExportService::class);
 
-        return $exports->view($exports->request($target, $format), true);
+        return $exports->view($exports->request($target, $format), true, $target);
     }
 
     /** @return array<string, mixed> the protocol's ErasureView */
@@ -275,7 +282,11 @@ final class DataRightsManager
 
     /**
      * Run a request now, whatever its due time: for a host's admin path. A
-     * cancelled or executed request is left as it is.
+     * cancelled or executed request is left as it is, and so is one another
+     * worker is running or one your `blockErasure` refuses: read the status
+     * that comes back.
+     *
+     * @throws ErasureHeld when the erasure key is missing or is not the one the request was made with
      *
      * @return array<string, mixed>|null the protocol's ErasureView, null for an unknown id
      */

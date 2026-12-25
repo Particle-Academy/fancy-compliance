@@ -17,6 +17,8 @@ compliance with any law. Have it reviewed by a lawyer before relying on it.
 - An error is `{"error": "<code>"}` with the status below, plus the fields named
   for that code.
 - Times are ISO 8601 UTC, `2026-11-15T09:30:00Z`.
+- An export or erasure `id` is 32 lowercase hexadecimal characters. It is random and says
+  nothing about order.
 - A request may name a target other than the caller with `subject_type` and
   `subject_id` (query for GET, body for POST). The host's authoriser decides; by
   default only a subject acting for itself is allowed.
@@ -31,10 +33,12 @@ compliance with any law. Have it reviewed by a lawyer before relying on it.
 | 422 | `invalid_input` | Malformed input. |
 | 429 | `rate_limited` | Daily limit reached. `retryAfter` (seconds) is included. |
 | 409 | `export_in_progress` | An export for this subject is still pending. `export` is included. |
-| 409 | `erasure_pending` | An erasure request is already pending. `erasure` is included. |
+| 409 | `erasure_in_progress` | An erasure of this subject has started and is not finished, so no export is made. |
+| 409 | `erasure_pending` | An unfinished erasure request exists: pending, executing or partially executed. `erasure` is included. |
 | 409 | `erasure_blocked` | The host blocked the request. `reason` (host text, may be null) is included. |
 | 409 | `not_cancellable` | The erasure is no longer pending. `erasure` is included. |
-| 410 | `expired` | The export is past its time to live; the file is gone. |
+| 410 | `expired` | The export is past its time to live, or its file is missing or damaged. |
+| 503 | `storage_unavailable` | The disk did not answer. The export and its token are unchanged; try again. |
 | 503 | `erasure_not_configured` | No erasure key is set (`FANCY_COMPLIANCE_ERASURE_KEY`). Nothing is recorded. |
 
 ## Export
@@ -49,7 +53,8 @@ compliance with any law. Have it reviewed by a lawyer before relying on it.
 }
 ```
 
-The subject's exports, newest first, at most 10. `formats` lists what this host
+The subject's exports, newest first, at most as many as the host's
+`list_limit` (10). `formats` lists what this host
 can build: `zip` only when `ext-zip` is loaded and the host allows it.
 
 ### `POST {prefix}/exports`
@@ -65,27 +70,33 @@ re-authentication when the host requires one. `202 {"export": ExportView}`.
 
 The file, as an attachment. It needs BOTH the authenticated subject the export
 belongs to (or an actor the authoriser allows for `export`) AND the single-use
-token from that export's `download.url`. A token works once; reading the export
-again (`GET exports` or `GET exports/{id}`) issues a fresh one. There is no link
-that works without signing in.
+token from that export's `download.url`. A token works once; until then every read
+of the export gives the same one, and a read after it (`GET exports` or
+`GET exports/{id}`) gives the next. Of two downloads at once with one token, one gets
+the file and the other `404 not_found`. A `HEAD` request answers the headers and
+spends nothing. There is no link that works without signing in.
+
+When the actor is not the export's subject, `download.url` carries `subject_type` and
+`subject_id`, so it can be used as it is.
 
 ### `ExportView`
 
 ```json
 {
-  "id": "01JD3...",
+  "id": "9f2c4e6a8b0d1f3a5c7e9b1d3f5a7c9e",
   "format": "json",
   "status": "pending" | "ready" | "failed" | "downloaded" | "expired",
   "requestedAt": "2026-11-15T09:30:00Z",
   "readyAt": "2026-11-15T09:30:02Z" | null,
   "expiresAt": "2026-11-16T09:30:02Z" | null,
   "bytes": 18234 | null,
-  "error": null | "too_large" | "too_many_files" | "registrant_failed" | "zip_unavailable" | "build_failed",
-  "download": { "url": "/fancy-compliance/exports/01JD3.../download?token=..." } | null
+  "error": null | "too_large" | "too_many_files" | "registrant_failed" | "zip_unavailable" | "build_failed" | "timed_out",
+  "download": { "url": "/fancy-compliance/exports/9f2c.../download?token=..." } | null
 }
 ```
 
-`download` is present only while `status` is `ready`. `downloaded` means the
+`download` is present only while `status` is `ready`. `timed_out` means the export
+stayed pending longer than the host allows; the subject may ask again at once. `downloaded` means the
 host deletes an export after its first download and this one has been taken.
 
 ### The export file
@@ -127,14 +138,15 @@ download tokens, guest cookie hashes) and other people's personal data.
 
 ### `GET {prefix}/erasure`
 
-`200 {"erasure": ErasureView | null, "graceDays": 30}`: the subject's latest
-request.
+`200 {"erasure": ErasureView | null, "graceDays": 30}`: the subject's unfinished
+request when there is one, otherwise the latest.
 
 ### `POST {prefix}/erasure`
 
 Needs a recent re-authentication when the host requires one.
 `202 {"erasure": ErasureView}`. With a grace period of 0 the request executes at
-once and the view is already `executed` (or `partially_executed`).
+once and the view is already `executed` (or `partially_executed`). A subject has at
+most one unfinished request; after `executed` or `cancelled` a new one is accepted.
 
 ### `GET {prefix}/erasure/{id}`
 
@@ -143,13 +155,14 @@ once and the view is already `executed` (or `partially_executed`).
 ### `POST {prefix}/erasure/{id}/cancel`
 
 Only while `pending`. `200 {"erasure": ErasureView}`, now `cancelled`. Cancelling
-touches no data.
+touches no data. Of a cancel and an execution at once exactly one wins: `200` means
+nothing was deleted, `409 not_cancellable` means the execution had started.
 
 ### `ErasureView`
 
 ```json
 {
-  "id": "01JD3...",
+  "id": "4b7d9e1f3a5c7b9d1e3f5a7c9b1d3e5f",
   "status": "pending" | "cancelled" | "executing" | "executed" | "partially_executed",
   "requestedAt": "2026-11-15T09:30:00Z",
   "dueAt": "2026-12-15T09:30:00Z",
@@ -172,3 +185,11 @@ the subject replaced by a keyed-hash pseudonym; `false` means they are kept
 unchanged (for example a hash-chained audit log, which cannot be rewritten
 without breaking its verification). A failure's detail is in the host's erasure
 audit trail, not in this view.
+
+- `pending` past `dueAt` means the host has not run it yet, or is holding it. The view
+  does not say why.
+- `executing` cannot be cancelled. `partially_executed` means at least one registrant
+  failed, or was removed by the host since the request; what is `done` stays done and
+  the host retries the rest.
+- A host whose own registrant deletes the account cannot show this view to the person
+  afterwards. It has to tell them another way.

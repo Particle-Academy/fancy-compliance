@@ -14,7 +14,8 @@ use Symfony\Component\HttpFoundation\Response;
  * `{prefix}/exports`: list, request, read and download a subject's exports
  * (docs/data-rights-protocol.md). Every route needs an authenticated subject;
  * requesting one also needs a recent re-authentication unless the host turned
- * that off. A download needs the subject AND the single-use token.
+ * that off. A download needs the subject AND the single-use token; a HEAD
+ * answers like one without spending it.
  */
 final class ExportController
 {
@@ -25,7 +26,7 @@ final class ExportController
     public function index(Request $request): Response
     {
         return $this->guarded($request, DataRightsManager::RIGHT_EXPORT, false, fn (DataSubject $actor, DataSubject $target) => $this->json([
-            'exports' => array_map(fn ($e) => $this->exports->view($e, true), $this->exports->list($target)),
+            'exports' => array_map(fn ($e) => $this->exports->view($e, true, $this->named($actor, $target)), $this->exports->list($target)),
             'formats' => $this->manager->config()->exportFormats(),
             'limits' => $this->exports->limits($target),
         ]));
@@ -39,7 +40,7 @@ final class ExportController
                 return $this->error('invalid_input', 422);
             }
 
-            return $this->json(['export' => $this->exports->view($this->exports->request($target, $format), true)], 202);
+            return $this->json(['export' => $this->exports->view($this->exports->request($target, $format), true, $this->named($actor, $target))], 202);
         });
     }
 
@@ -48,14 +49,20 @@ final class ExportController
         return $this->guarded($request, DataRightsManager::RIGHT_EXPORT, false, function (DataSubject $actor, DataSubject $target) use ($export): Response {
             $row = $this->exports->find($target, $export);
 
-            return $row === null ? $this->error('not_found', 404) : $this->json(['export' => $this->exports->view($row, true)]);
+            return $row === null ? $this->error('not_found', 404) : $this->json(['export' => $this->exports->view($row, true, $this->named($actor, $target))]);
         });
     }
 
     public function download(Request $request, string $export): Response
     {
         return $this->guarded($request, DataRightsManager::RIGHT_EXPORT, false,
-            fn (DataSubject $actor, DataSubject $target): Response => $this->exports->download($actor, $target, $export, $request->query('token')));
+            fn (DataSubject $actor, DataSubject $target): Response => $this->exports->download($actor, $target, $export, $request->query('token'), $request->isMethod('HEAD')));
+    }
+
+    /** The target, when it is not the actor: its download link has to name it. */
+    private function named(DataSubject $actor, DataSubject $target): ?DataSubject
+    {
+        return $actor->equals($target) ? null : $target;
     }
 
     protected function rights(): DataRightsManager

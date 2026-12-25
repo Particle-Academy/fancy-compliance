@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use FancyCompliance\Console\ErasureDueCommand;
 use FancyCompliance\DataRights\DataSubject;
 use FancyCompliance\DataRights\ErasurePlan;
 use FancyCompliance\DataRights\SubjectKeys;
@@ -18,8 +17,6 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Symfony\Component\Console\Input\ArrayInput;
-use Symfony\Component\Console\Output\BufferedOutput;
 
 /*
  * Phase 4 of CC-fancy-0038: staged deletion. A request waits out a grace
@@ -27,52 +24,6 @@ use Symfony\Component\Console\Output\BufferedOutput;
  * registrant deletes, anonymises or retains-with-reason, and an append-only
  * audit trail names the subject only by a keyed-hash pseudonym.
  */
-
-const ERASURE_KEY = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
-
-function postErasure(User $user, array $body = []): array
-{
-    return http('POST', '/fancy-compliance/erasure', $body, [], $user);
-}
-
-/** @return array{0: int, 1: string} */
-function runErasureDue(array $input = []): array
-{
-    $command = app(ErasureDueCommand::class);
-    $command->setLaravel(app());
-    $output = new BufferedOutput;
-    $code = $command->run(new ArrayInput($input), $output);
-
-    return [$code, $output->fetch()];
-}
-
-function pseudonymOf(User $user): string
-{
-    return hash_hmac('sha256', 'user'."\x1F".$user->id, ERASURE_KEY);
-}
-
-/** A host table of its own, with a registrant that deletes, anonymises and retains. */
-function hostNotes(): void
-{
-    Schema::create('notes', function (Blueprint $table): void {
-        $table->id();
-        $table->string('owner')->nullable();
-        $table->string('kind');
-    });
-    DataRights::register(registrant('app.notes', erase: function (SubjectKeys $keys, ErasurePlan $plan): void {
-        $owner = (string) $keys->get('user');
-        $plan->delete('notes', DB::table('notes')->where('owner', $owner)->where('kind', 'private')->delete());
-        $plan->anonymise('notes', DB::table('notes')->where('owner', $owner)->where('kind', 'public')->update(['owner' => null]));
-        $plan->retain('notes', DB::table('notes')->where('owner', $owner)->where('kind', 'invoice')->count(), 'Invoices are kept for tax law.');
-    }, holds: 3));
-}
-
-function seedNotes(User $user): void
-{
-    foreach (['private', 'public', 'invoice'] as $kind) {
-        DB::table('notes')->insert(['owner' => (string) $user->id, 'kind' => $kind]);
-    }
-}
 
 /** @return array<string, int> rows per table */
 function rowCounts(): array
@@ -433,7 +384,7 @@ it('leaves a request partially executed when a registrant fails, and resumes it 
         ->and($byKey['app.notes']['status'])->toBe('done')
         ->and(DB::table('notes')->where('owner', 'flaky-partial-write')->count())->toBe(0) // rolled back
         ->and(json_encode($view))->not->toContain('search index unreachable')
-        ->and(DB::table('fancy_compliance_erasures')->where('event', 'registrant_failed')->value('error'))->toContain('search index unreachable')
+        ->and(DB::table('fancy_compliance_erasures')->where('event', 'registrant_failed')->value('error'))->toBe('RuntimeException')
         ->and(DB::table('fancy_compliance_erasure_requests')->value('subject'))->not->toBeNull();
 
     [$code] = runErasureDue();

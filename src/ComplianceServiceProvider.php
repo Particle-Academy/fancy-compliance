@@ -24,6 +24,7 @@ use FancyCompliance\Retention\LedgerRetention;
 use FancyCompliance\Retention\RetentionRegistry;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
+use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\View\Compilers\BladeCompiler;
@@ -31,10 +32,12 @@ use Inertia\Inertia;
 
 final class ComplianceServiceProvider extends ServiceProvider
 {
+    private ?string $defaultGuard = null;
+
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/fancy-compliance.php', 'fancy-compliance');
-        $this->app->singleton(ConsentManager::class, fn ($app) => new ConsentManager($app));
+        $this->app->singleton(ConsentManager::class, fn ($app) => new ConsentManager($app, $this->defaultGuard ?? (string) $app->make('config')->get('auth.defaults.guard', 'web')));
         $this->app->alias(ConsentManager::class, ConsentGate::class);
         // This package's own registrants go first, so they always exist and run first.
         $this->app->singleton(DataRightsManager::class, function ($app): DataRightsManager {
@@ -58,11 +61,12 @@ final class ComplianceServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        // Read here, because an admin panel may switch the default while it handles a request.
+        $this->defaultGuard = (string) $this->app->make('config')->get('auth.defaults.guard', 'web');
+        $this->loadMigrations();
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'fancy-compliance');
         $this->publishes([__DIR__.'/../config/fancy-compliance.php' => $this->app->configPath('fancy-compliance.php')], 'fancy-compliance-config');
         $this->publishes([__DIR__.'/../lang' => $this->app->langPath('vendor/fancy-compliance')], 'fancy-compliance-lang');
-        $this->publishesMigrations([__DIR__.'/../database/migrations' => $this->app->databasePath('migrations')], 'fancy-compliance-migrations');
 
         $this->commands([PruneCommand::class, RetentionCommand::class, ErasureDueCommand::class]);
 
@@ -116,14 +120,30 @@ final class ComplianceServiceProvider extends ServiceProvider
         }
 
         // Only the guard whose user is the subject. A person on another guard is somebody else,
-        // even with the same id. The default is read here, because an admin panel may switch it
-        // while it handles a request.
-        $default = (string) $config->get('auth.defaults.guard', 'web');
-        $this->app->make('events')->listen(Login::class, function (Login $event) use ($config, $default): void {
-            if ($event->guard !== ($config->get('fancy-compliance.guard') ?? $default)) {
-                return;
+        // even with the same id.
+        $this->app->make('events')->listen(Login::class, function (Login $event): void {
+            $consent = $this->app->make(ConsentManager::class);
+            if ($event->guard === $consent->guard()) {
+                $consent->linkGuestToUser($this->app->make('request'), $event->user);
             }
-            $this->app->make(ConsentManager::class)->linkGuestToUser($this->app->make('request'), $event->user);
+        });
+    }
+
+    /**
+     * The migrations run from the package and are not published: 0.1 did both,
+     * and a published copy gets a new date, so `migrate` ran each one twice and
+     * failed. A copy a host already has is left in charge of its table: this
+     * package's file of the same name is not loaded beside it.
+     */
+    private function loadMigrations(): void
+    {
+        $this->callAfterResolving('migrator', function (Migrator $migrator): void {
+            foreach (glob(__DIR__.'/../database/migrations/*.php') ?: [] as $file) {
+                $name = substr(basename($file), strlen('0000_00_00_000000'));
+                if ((glob($this->app->databasePath('migrations').'/*'.$name) ?: []) === []) {
+                    $migrator->path($file);
+                }
+            }
         });
     }
 

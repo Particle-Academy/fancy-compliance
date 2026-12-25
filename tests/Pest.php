@@ -3,19 +3,28 @@
 declare(strict_types=1);
 
 use FancyCompliance\ConsentManager;
+use FancyCompliance\Console\ErasureDueCommand;
 use FancyCompliance\Console\PruneCommand;
+use FancyCompliance\DataRights\ErasurePlan;
+use FancyCompliance\DataRights\SubjectKeys;
+use FancyCompliance\Facades\DataRights;
 use FancyCompliance\Tests\Support\TestApp;
 use FancyCompliance\Tests\Support\User;
+use Illuminate\Console\Command;
 use Illuminate\Container\Container;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\View\Component;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\HttpFoundation\Cookie;
+
+require_once __DIR__.'/registrant.php';
 
 // Every test boots its own kernel; drop it afterwards so no container, facade,
 // in-memory database or frozen clock leaks into the next test.
@@ -172,44 +181,71 @@ function diskFiles(): array
 }
 
 /**
- * A registrant built from closures, as a host would register its own tables.
+ * A console command, run the way artisan would.
  *
- * @param  (Closure(FancyCompliance\DataRights\SubjectKeys, FancyCompliance\DataRights\ExportWriter): void)|null  $export
- * @param  (Closure(FancyCompliance\DataRights\SubjectKeys, FancyCompliance\DataRights\ErasurePlan): void)|null  $erase
+ * @param  class-string<Command>  $class
+ * @return array{0: int, 1: string} exit code and output
  */
-function registrant(string $key, ?Closure $export = null, ?Closure $erase = null, int $holds = 0): FancyCompliance\DataRights\DataRegistrant
+function runCommand(string $class, array $input = []): array
 {
-    return new class($key, $export, $erase, $holds) implements FancyCompliance\DataRights\DataRegistrant
-    {
-        public function __construct(private string $name, private ?Closure $exporter, private ?Closure $eraser, private int $held) {}
+    $command = app($class);
+    $command->setLaravel(app());
+    $output = new BufferedOutput;
+    $code = $command->run(new ArrayInput($input), $output);
 
-        public function key(): string
-        {
-            return $this->name;
-        }
+    return [$code, $output->fetch()];
+}
 
-        public function version(): string
-        {
-            return '9.9.9';
-        }
+const ERASURE_KEY = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 
-        public function export(FancyCompliance\DataRights\SubjectKeys $keys, FancyCompliance\DataRights\ExportWriter $writer): void
-        {
-            if ($this->exporter !== null) {
-                ($this->exporter)($keys, $writer);
-            }
-        }
+function postErasure(User $user, array $body = []): array
+{
+    return http('POST', '/fancy-compliance/erasure', $body, [], $user);
+}
 
-        public function erase(FancyCompliance\DataRights\SubjectKeys $keys, FancyCompliance\DataRights\ErasurePlan $plan): void
-        {
-            if ($this->eraser !== null) {
-                ($this->eraser)($keys, $plan);
-            }
-        }
+/** @return array{0: int, 1: string} */
+function runErasureDue(array $input = []): array
+{
+    return runCommand(ErasureDueCommand::class, $input);
+}
 
-        public function holds(FancyCompliance\DataRights\SubjectKeys $keys): int
-        {
-            return $this->held;
-        }
-    };
+function pseudonymOf(User $user): string
+{
+    return hash_hmac('sha256', 'user'."\x1F".$user->id, ERASURE_KEY);
+}
+
+/** A host table of its own, with a registrant that deletes, anonymises and retains. */
+function hostNotes(): void
+{
+    Schema::create('notes', function (Blueprint $table): void {
+        $table->id();
+        $table->string('owner')->nullable();
+        $table->string('kind');
+    });
+    DataRights::register(registrant('app.notes', erase: function (SubjectKeys $keys, ErasurePlan $plan): void {
+        $owner = (string) $keys->get('user');
+        $plan->delete('notes', DB::table('notes')->where('owner', $owner)->where('kind', 'private')->delete());
+        $plan->anonymise('notes', DB::table('notes')->where('owner', $owner)->where('kind', 'public')->update(['owner' => null]));
+        $plan->retain('notes', DB::table('notes')->where('owner', $owner)->where('kind', 'invoice')->count(), 'Invoices are kept for tax law.');
+    }, holds: 3));
+}
+
+function seedNotes(User $user): void
+{
+    foreach (['private', 'public', 'invoice'] as $kind) {
+        DB::table('notes')->insert(['owner' => (string) $user->id, 'kind' => $kind]);
+    }
+}
+
+function postExport(User $user, array $body = []): array
+{
+    return http('POST', '/fancy-compliance/exports', $body, [], $user);
+}
+
+/** The download URL of a ready export view, as a path with its query. */
+function downloadPath(array $view): string
+{
+    expect($view['download'])->toBeArray();
+
+    return $view['download']['url'];
 }

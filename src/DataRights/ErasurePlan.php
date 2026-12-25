@@ -26,7 +26,8 @@ final class ErasurePlan
     /** @var list<array{table: string, rows: int, reason: string, rekeyed: bool}> */
     private array $retained = [];
 
-    public function __construct(private readonly string $pseudonym) {}
+    /** @param int $maxReason the longest reason `retain()` takes, `erasure.reason_max_length` */
+    public function __construct(private readonly string $pseudonym, private readonly int $maxReason = 500) {}
 
     /** The subject's keyed-hash pseudonym: put it where a row must keep a subject key. */
     public function pseudonym(): string
@@ -59,8 +60,8 @@ final class ErasurePlan
     {
         $this->assert($table, $rows);
         $reason = trim($reason);
-        if ($reason === '' || mb_strlen($reason) > 500) {
-            throw new \InvalidArgumentException('A retained table needs a reason of 1 to 500 characters.');
+        if ($reason === '' || mb_strlen($reason) > $this->maxReason) {
+            throw new \InvalidArgumentException("A retained table needs a reason of 1 to {$this->maxReason} characters.");
         }
         if ($rows > 0) {
             $this->retained[] = ['table' => $table, 'rows' => $rows, 'reason' => $reason, 'rekeyed' => $rekeyed];

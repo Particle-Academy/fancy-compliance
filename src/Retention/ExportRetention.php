@@ -8,6 +8,7 @@ use FancyCompliance\DataRights\DataRightsConfig;
 use FancyCompliance\DataRights\ExportService;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Carbon;
+use RuntimeException;
 
 /**
  * Export records, `fancy-compliance.exports`, in two classes:
@@ -33,8 +34,17 @@ final class ExportRetention implements RetentionPolicy
     {
         $exports = $this->app->make(ExportService::class);
         $days = (new DataRightsConfig($this->app->make('config')))->exportRecordDays();
-        $files = $exports->expireFiles($dryRun);
+        $files = 0;
+        $failure = null;
+        try {
+            $files = $exports->expireFiles($dryRun);
+        } catch (RuntimeException $failure) {
+            // One file that will not go does not keep the old records; the policy still fails below.
+        }
         $records = $days === null ? 0 : $exports->pruneRecords(Carbon::now()->subDays($days), $dryRun);
+        if ($failure !== null) {
+            throw $failure;
+        }
 
         return RetentionOutcome::counted(['files' => $files, 'records' => $records]);
     }

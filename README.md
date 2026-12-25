@@ -32,6 +32,9 @@ php artisan vendor:publish --tag=fancy-compliance-config   # optional
 php artisan vendor:publish --tag=fancy-compliance-lang     # optional, to translate
 ```
 
+The migrations run from the package; there is nothing to publish. An app that published the
+consent migration under 0.1 keeps its copy, and that copy is the one that counts.
+
 The service provider and the `Consent` facade are auto-discovered.
 
 ## Categories
@@ -201,6 +204,14 @@ DataRights::authorize(fn (DataSubject $actor, DataSubject $target, string $right
 DataRights::resolveFor(fn (DataSubject $s) => SubjectKeys::of(['user' => Member::find($s->id)?->auth_id]));
 ```
 
+- **Several guards:** the `$request` your resolver gets, and the consent guard everywhere in
+  data rights, is `fancy-compliance.guard` (or the default guard your app booted with). An admin
+  signed in on another guard is nobody here, even with the same id as a member.
+- **Subject keys** are strings, numbers, booleans or arrays of them; cast a UUID object to a
+  string. A null key is the same as no key. When a person has no consent account at all, say
+  `'user' => []`; a missing `user` key makes the ledger report a failure, because it cannot
+  tell "no account" from "could not find it".
+
 - **Own history:** `GET /fancy-compliance/history`. The authoriser is asked even then, with
   the right `history`.
 - **Someone else's:** `?subject_type=user&subject_id=42`, allowed only when your authoriser
@@ -245,7 +256,7 @@ Retention::policy('app.login-attempts',
 );
 ```
 
-Days must be a whole number, 1 or more, or null; anything else fails the run rather than
+Days must be a whole number, 1 to 365000, or null; anything else fails the run rather than
 keeping or deleting everything. A policy without `count` is skipped on a dry run, so a dry run
 can never delete. A package with several windows of its own implements
 `FancyCompliance\Retention\RetentionPolicy` and calls `Retention::register()`.
@@ -277,22 +288,32 @@ DataRights::register(new class implements DataRegistrant {
     public function key(): string { return 'app.orders'; }
     public function version(): string { return '1'; }
     public function export(SubjectKeys $k, ExportWriter $w): void {
-        $w->json('orders', Order::where('customer_id', $k->get('user'))->get()->toArray());
-        $w->file('invoice-17.pdf', Storage::get('invoices/17.pdf'));   // ZIP only
+        $id = $k->require('user');
+        $w->rows('orders', Order::where('customer_id', $id)->lazyById());   // one row at a time
+        $w->json('profile', ['name' => Member::findOrFail($id)->name]);
+        $w->file('invoice-17.pdf', Storage::readStream('invoices/17.pdf')); // ZIP only
     }
     public function erase(SubjectKeys $k, ErasurePlan $p): void {
-        $p->delete('carts', Cart::where('customer_id', $k->get('user'))->delete());
-        $p->anonymise('reviews', Review::where('customer_id', $k->get('user'))->update(['customer_id' => null]));
-        $p->retain('orders', Order::where('customer_id', $k->get('user'))->count(), 'Kept for tax records.');
+        $id = $k->require('user');
+        $p->delete('carts', Cart::where('customer_id', $id)->delete());
+        $p->anonymise('reviews', Review::where('customer_id', $id)->update(['customer_id' => null]));
+        $p->retain('orders', Order::where('customer_id', $id)->count(), 'Kept for tax records.');
     }
-    public function holds(SubjectKeys $k): int { return Order::where('customer_id', $k->get('user'))->count(); }
+    public function holds(SubjectKeys $k): int { return Order::where('customer_id', $k->require('user'))->count(); }
 });
 ```
 
-- Read identifiers from `SubjectKeys` (your `DataRights::resolveFor`); never derive one from
-  another. Never export secrets (key material, token or OTP hashes) or other people's data.
-- `erase()` runs in a transaction on the default connection and must be idempotent. Say what
-  you did on the plan; a `retain()` needs a reason, which the person sees. Pass
+- **Read identifiers with `$k->require('...')`, never `$k->get('...')`, in a query.** `get()`
+  returns null for a missing key, and `where('customer_id', null)` means `customer_id IS NULL`:
+  every row that belongs to nobody in particular. `require()` throws instead, and that
+  registrant is reported as failed.
+- The keys are resolved once, when the person asks, and stored encrypted with the request. A
+  run or a retry weeks later uses the same ones, so it does not matter that the account row
+  they came from is gone by then. Never derive one key from another.
+- Never export secrets (key material, token or OTP hashes) or other people's data.
+- `erase()` runs in a transaction on the default connection, together with its saved result, so
+  it happens wholly or not at all. Work outside that connection (files, another database, an
+  API) does not roll back, so it must be safe to repeat. Say what you did on the plan; a `retain()` needs a reason, which the person sees. Pass
   `rekeyed: true` when the rows stay but the person was replaced by `$p->pseudonym()`.
 - A hash-chained log cannot be rewritten without breaking its verification: `retain()` it,
   unchanged, with that reason.
@@ -303,18 +324,31 @@ DataRights::register(new class implements DataRegistrant {
 
 - `POST /fancy-compliance/exports` with `{"format": "json"}` or `"zip"` (ZIP only with
   `ext-zip`). The response is the export's status, including a `download.url` once it is ready.
-- **A download needs the signed-in person AND the single-use token in that URL.** Each read
-  of the export issues a fresh token. There is no link that works without signing in, so
-  when you tell someone their export is ready (`Events\ExportReady`), tell them to sign in.
+- **A download needs the signed-in person AND the single-use token in that URL.** The token
+  stays the same until a download spends it; reading the export after that gives the next one.
+  There is no link that works without signing in, so when you tell someone their export is
+  ready (`Events\ExportReady`), tell them to sign in.
 - Files are encrypted with your app key on `data_rights.exports.disk` (default `local`; keep
-  it private) and deleted after `ttl_hours` (24), or after the first download with
-  `delete_after_download`. The `fancy-compliance.exports` retention policy deletes expired
-  files and records older than `record_days` (30).
-- Limits, all settings: one pending export per person, `per_day` (3), `max_bytes` (50 MB),
-  `max_files` (1000). A registrant that throws, or an export past a cap, fails the export
-  with an `error` code; nothing half-built is kept.
+  it private) and can no longer be downloaded after `ttl_hours` (24), or after the first
+  download with `delete_after_download`. **An expired file is deleted when something runs:**
+  `fancy-compliance:erasure-due`, `fancy-compliance:retention`, or the person reading their
+  exports. **Schedule at least one of the two commands**, or files stay on the disk. Retention
+  also deletes records older than `record_days` (30).
+- If you rotate the app key, list the old one in `app.previous_keys` (`APP_PREVIOUS_KEYS`):
+  exports made under it are still found, served and erased.
+- Limits, all settings: one pending export per person, `per_day` (3), `max_bytes` (20 MB),
+  `max_files` (1000), `list_limit` (10, how many the person is shown). A registrant that
+  throws, or an export past a cap, fails the export with an `error` code; nothing half-built
+  is kept.
+- **Memory.** An export is written to a temporary file and encrypted in pieces. The default cap
+  works at PHP's `memory_limit` of 128M even for a registrant that hands over all its rows as
+  one array. For more, use `$w->rows()` with a lazy query and raise `max_bytes`; the temporary
+  files need about three times the export's size of free disk space.
 - Set `exports.queue.enabled` to build on your queue (`Jobs\BuildExport`, which carries
-  only the export id).
+  only the export id). An export still pending after `pending_minutes` (60) counts as failed
+  (`timed_out`) and the person can ask again; set it above the longest your queue may lag.
+- No export is made while the person's erasure is running or unfinished
+  (`409 erasure_in_progress`). During the grace period exports work as usual.
 - Events: `ExportRequested`, `ExportReady`, `ExportFailed`, `ExportDownloaded`.
 
 ### Staged deletion
@@ -324,26 +358,47 @@ DataRights::register(new class implements DataRegistrant {
   then, touching no data.
 - **Set `FANCY_COMPLIANCE_ERASURE_KEY`** (32 bytes or more, `base64:` accepted). The
   person is named in the erasure tables only by an HMAC of them with this key. Without it,
-  erasure answers `503` and records nothing. Keep it stable.
-- Schedule the executor: `Schedule::command('fancy-compliance:erasure-due')->hourly();`
-  Each registrant runs in its own transaction. If one fails, the request is
-  `partially_executed`, the failure is in the audit trail, the command exits non-zero, and
-  `--retry` runs only the ones that failed. `--dry-run` lists what is due and what each
-  registrant holds.
+  erasure answers `503` and records nothing. Keep it stable, and back it up: a request made
+  under another key is **held**. It stays pending, is not run, and the command says so and exits
+  non-zero, until that key is back.
+- **Schedule the executor, with `--retry`:**
+  `Schedule::command('fancy-compliance:erasure-due --retry')->hourly();`
+  Each registrant runs in its own transaction, and its result is saved with it. If one fails,
+  the request is `partially_executed`, the others still run, the command exits non-zero, and
+  the next run with `--retry` repeats only the ones that did not finish. Without `--retry`
+  nothing resumes them. One bad request does not stop the others. `--dry-run` lists what is
+  due and what each registrant holds.
+- Two workers never run one request, and a cancel and an execution never both win. A request
+  whose worker died is picked up after `erasure.stale_minutes` (60) without progress; keep that
+  above the longest any one registrant takes.
+- **A registrant that was there when the person asked and is not registered any more** (a
+  package removed in a deploy) leaves the request `partially_executed`, named by the command
+  and in the audit trail. Register it again and the next retry finishes the job.
 - **The consent ledger** (`erasure.consents`): by default its rows are kept as evidence of
   consent, re-keyed to the pseudonym (`subject_type` `erased`), along with the guest rows a
-  login linked; `delete` removes them instead. Choosing is a legal decision.
+  login linked; `delete` removes them instead. Choosing is a legal decision. The export holds
+  the same rows. **A browser two accounts signed in from:** its guest decisions cannot be tied
+  to one of them, so they are left as they are, exported to neither, and listed as kept.
 - `fancy_compliance_erasures` is the audit trail: append-only, one row per step (requested,
   cancelled, executing, each registrant with its version and counts or its failure,
-  executed), naming the person only by pseudonym. `fancy_compliance_erasure_requests` holds
+  executed), naming the person only by pseudonym. A failure is recorded as the exception's
+  class and SQLSTATE, never its message, which can hold the person's data; the full exception
+  goes to your error reporter. `fancy_compliance_erasure_requests` holds
   each request's state; the subject is stored encrypted there only while the request can
   still run.
 - Your hooks: `DataRights::blockErasure(fn (DataSubject $s) => Dispute::openFor($s->id)
-  ? 'Your account has an open dispute.' : null)` refuses with a reason the member sees;
+  ? 'Your account has an open dispute.' : null)` refuses with a reason the member sees. It is
+  asked again just before the erasure runs: a request blocked then stays pending, the command
+  prints that it is blocked, and it is asked again next run;
   `DataRights::onErasureRequested(fn (DataSubject $s, string $id) => ...)` is where you lock
   the account during the grace period, if you want to (the package does not assume it).
-- Limits: one pending request per person, `erasure.per_day` (3).
+- Limits: one unfinished request per person (`partially_executed` counts), `erasure.per_day`
+  (3), `erasure.reason_max_length` (500 characters).
 - Events: `ErasureRequested`, `ErasureCancelled`, `ErasureExecuted`.
+- **If your own registrant deletes the account, the person cannot sign in to read what was
+  kept.** `ErasureExecuted` carries the subject, the status and `results` (what each registrant
+  deleted, anonymised and kept, and why): send it to them from a listener. If you need their
+  address for that, note it before the account goes, and drop it once sent.
 
 ### Re-authentication
 
@@ -369,6 +424,8 @@ jurisdiction, your data and your processes. Have it reviewed by a lawyer before 
 - Exporters and anonymisers for other packages' data: each package ships its own, in its
   own release. Until it does, register one for its tables yourself.
 - An export or erasure for a guest: both need a signed-in subject.
+- Backups, logs, caches, search indexes and services you send data to: an erasure reaches only
+  what a registrant erases.
 - Block scripts by itself: the server gate covers what your server does; the UI package
   covers scripts loaded through it. Scripts you inject outside both are not blocked.
 - Rate limits, and geo rules (which jurisdictions see a banner): both are the host's.

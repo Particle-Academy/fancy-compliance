@@ -6,13 +6,14 @@ namespace FancyCompliance\Retention;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use FancyCompliance\DataRights\DataRightsConfig;
 
 /**
  * A policy with one window: rows older than `days` are pruned.
  *
  * `days` is read when the policy RUNS (a closure is called then), so a config
  * change takes effect without re-registering. Null means the policy is off and
- * keeps everything. Anything other than a whole number of days, 1 or more (a
+ * keeps everything. Anything other than a whole number of days, 1 to 365000 (a
  * digit string from env() counts), is a failure, never "keep everything" and
  * never "delete everything".
  *
@@ -45,11 +46,12 @@ final class CutoffPolicy implements RetentionPolicy
         if ($days === null) {
             return RetentionOutcome::off('retention is null: everything is kept');
         }
-        if (is_string($days) && ctype_digit($days)) {
+        // Bounded before the cast: a 20-digit string becomes PHP_INT_MAX, and the cutoff wraps round to keep nothing.
+        if (is_string($days) && preg_match('/^[0-9]{1,9}$/', $days) === 1) {
             $days = (int) $days;
         }
-        if (! is_int($days) || $days < 1) {
-            throw new InvalidRetentionPolicy("Retention for [{$this->key}] must be a whole number of days, 1 or more, or null.");
+        if (! is_int($days) || $days < 1 || $days > DataRightsConfig::MAX_DAYS) {
+            throw new InvalidRetentionPolicy("Retention for [{$this->key}] must be a whole number of days, 1 to ".DataRightsConfig::MAX_DAYS.', or null.');
         }
 
         $before = CarbonImmutable::now()->subDays($days);

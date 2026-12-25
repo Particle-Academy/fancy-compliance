@@ -65,7 +65,12 @@ return [
         'same_site' => 'lax',
     ],
 
-    // The guard whose user is the subject when someone is signed in. Null is the default guard.
+    /*
+    | The guard whose user is the subject when someone is signed in. Null is the
+    | default guard. If your app has several, set it: somebody signed in on
+    | another guard is a different person, even with the same id. Data-rights
+    | routes and the login link read only this guard.
+    */
     'guard' => null,
 
     /*
@@ -137,7 +142,12 @@ return [
         | `disk` (keep it private) and deleted after `ttl_hours`. A download
         | needs the signed-in subject AND a single-use token: there is no link
         | that works on its own, so never mail one. `per_day` counts requests
-        | per subject over 24 hours; one export may be pending at a time.
+        | per subject over 24 hours; one export may be pending at a time, and one
+        | pending longer than `pending_minutes` counts as failed (a build that ran
+        | out of memory cannot say so). Raise it if your queue can fall further
+        | behind. `max_bytes` works at a memory_limit of 128M; raise both together
+        | unless every registrant writes its rows lazily (`$writer->rows()`).
+        | `list_limit` is how many exports a person is shown.
         | `record_days` keeps the request records (no data in them) for the
         | `fancy-compliance.exports` retention policy; null keeps them.
         | `queue.enabled` builds on your queue instead of in the request.
@@ -150,8 +160,10 @@ return [
             'ttl_hours' => 24,
             'delete_after_download' => false,
             'per_day' => 3,
-            'max_bytes' => 52428800,
+            'max_bytes' => 20971520,
             'max_files' => 1000,
+            'pending_minutes' => 60,
+            'list_limit' => 10,
             'record_days' => 30,
             'queue' => [
                 'enabled' => false,
@@ -163,13 +175,18 @@ return [
         /*
         | Staged deletion (GET|POST {prefix}/erasure). A request waits
         | `grace_days` (0 runs it at once) and can be cancelled until then;
-        | schedule `fancy-compliance:erasure-due` to execute the due ones.
+        | schedule `fancy-compliance:erasure-due --retry` to execute the due ones
+        | and resume any that stopped part-way. One that has made no progress for
+        | `stale_minutes` counts as stopped: keep it above the longest time any one
+        | registrant takes. `reason_max_length` caps the reasons shown to the
+        | person, in characters.
         |
         | `key` is REQUIRED: the erasure pseudonym is an HMAC of the subject
         | with it, so the audit trail and re-keyed rows never name the person.
         | At least 32 bytes (`base64:` accepted). Keep it stable: a new key
-        | cannot match anything recorded under the old one. Without it,
-        | erasure answers 503 and records nothing.
+        | cannot match anything recorded under the old one, and pending requests
+        | are held, not run, until the old one is back. Without it, erasure
+        | answers 503 and records nothing.
         |
         | `consents`: what happens to the consent ledger. `pseudonymise` keeps
         | the rows as evidence of consent with the person replaced by the
@@ -179,6 +196,8 @@ return [
             'enabled' => true,
             'grace_days' => 30,
             'per_day' => 3,
+            'stale_minutes' => 60,
+            'reason_max_length' => 500,
             'key' => env('FANCY_COMPLIANCE_ERASURE_KEY'),
             'consents' => 'pseudonymise',
         ],

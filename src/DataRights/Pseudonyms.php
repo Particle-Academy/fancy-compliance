@@ -26,21 +26,31 @@ final class Pseudonyms
 
     public static function exportSubject(DataSubject $subject, mixed $appKey): string
     {
+        return hash_hmac('sha256', $subject->type.self::SEPARATOR.$subject->id, self::subkey('fancy-compliance.exports', $appKey));
+    }
+
+    /**
+     * The single-use download token of an export: 43 URL-safe characters. The
+     * same until a download moves the generation on, so reading the export
+     * again does not break a link that is already open. Nothing to store.
+     */
+    public static function downloadToken(string $exportId, int $generation, mixed $appKey): string
+    {
+        $token = hash_hmac('sha256', $exportId.self::SEPARATOR.$generation, self::subkey('fancy-compliance.download', $appKey), true);
+
+        return rtrim(strtr(base64_encode($token), '+/', '-_'), '=');
+    }
+
+    private static function subkey(string $use, mixed $appKey): string
+    {
         if (! is_string($appKey) || $appKey === '') {
             throw new InvalidDataRightsConfiguration('Exports need the application key (app.key).');
         }
         if (str_starts_with($appKey, 'base64:')) {
             $appKey = (string) base64_decode(substr($appKey, 7), true);
         }
-        $subkey = hash_hmac('sha256', 'fancy-compliance.exports', $appKey, true);
 
-        return hash_hmac('sha256', $subject->type.self::SEPARATOR.$subject->id, $subkey);
-    }
-
-    /** 32 random bytes, base64url without padding: 43 URL-safe characters. */
-    public static function token(): string
-    {
-        return rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        return hash_hmac('sha256', $use, $appKey, true);
     }
 
     /** A record id: 16 random bytes as 32 lowercase hex characters. */

@@ -31,7 +31,30 @@ final class ConsentManager implements ConsentGate
 
     private const NEW_TOKEN = 'fancy-compliance.new-guest-token';
 
-    public function __construct(private readonly Container $app) {}
+    /** @param string $defaultGuard the default guard the app booted with, before anything switched it */
+    public function __construct(private readonly Container $app, private readonly string $defaultGuard = 'web') {}
+
+    /** The guard whose user is the subject: `fancy-compliance.guard`, or the default the app booted with. */
+    public function guard(): string
+    {
+        return (string) ($this->config('guard') ?? $this->defaultGuard);
+    }
+
+    /**
+     * A copy of the request whose `user()` reads {@see self::guard()} when no
+     * guard is named, even while an admin panel has switched the default.
+     *
+     * @internal
+     */
+    public function pinToConsentGuard(Request $request): Request
+    {
+        $users = $request->getUserResolver();
+        $guard = $this->guard();
+        $pinned = clone $request;
+        $pinned->setUserResolver(static fn (?string $name = null) => $users($name ?? $guard));
+
+        return $pinned;
+    }
 
     public function categories(): Categories
     {
@@ -153,7 +176,7 @@ final class ConsentManager implements ConsentGate
      */
     public function history(?Request $request = null, ?int $limit = null, ?int $before = null): ConsentHistoryPage
     {
-        $subject = $this->subject($this->request($request));
+        $subject = $this->subject($this->pinToConsentGuard($this->request($request)));
 
         return $subject === null ? new ConsentHistoryPage([], null) : $this->historyFor($subject, $limit, $before);
     }

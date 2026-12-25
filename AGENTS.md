@@ -13,6 +13,8 @@ php artisan vendor:publish --tag=fancy-compliance-config   # optional
 php artisan vendor:publish --tag=fancy-compliance-lang     # optional, to translate
 ```
 
+- The migrations run from the package and are not publishable. Do not copy them into the app;
+  an app that published one under 0.1 keeps its copy.
 - PHP `^8.4`, Laravel 13. The service provider and the `Consent` facade are
   auto-discovered.
 - Inertia is optional: the props are shared as `fancyCompliance` when
@@ -54,6 +56,15 @@ find it with `search-backend-packages` (stack `php`). The UI half is
   `routes.middleware`.
 - **Erasure needs `FANCY_COMPLIANCE_ERASURE_KEY`** (32+ bytes); without it nothing
   is recorded (503).
+- **Schedule `fancy-compliance:erasure-due --retry`.** It runs due erasures, resumes the ones
+  that stopped, and deletes expired export files. Without `--retry` a partly finished erasure
+  stays that way.
+- **In a registrant, read keys with `$k->require('user')`, not `$k->get('user')`.** A null in a
+  `where()` matches other people's rows.
+- **Changing the erasure key holds every open request** until the old key is back.
+- **Large tables:** write them with `$w->rows('orders', $query->lazyById())`. `max_bytes` is
+  20 MB, which works at a `memory_limit` of 128M.
+- **Several guards:** set `fancy-compliance.guard` to the one the people who consent sign in on.
 - Re-authentication before an export or erasure request is on by default; without
   it the routes answer `423 {"error":"reauth_required"}`.
 

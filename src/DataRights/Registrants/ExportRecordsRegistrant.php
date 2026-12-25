@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace FancyCompliance\DataRights\Registrants;
 
 use FancyCompliance\DataRights\DataRegistrant;
+use FancyCompliance\DataRights\DataSubject;
 use FancyCompliance\DataRights\ErasurePlan;
 use FancyCompliance\DataRights\ExportService;
 use FancyCompliance\DataRights\ExportWriter;
+use FancyCompliance\DataRights\MissingSubjectKey;
 use FancyCompliance\DataRights\SubjectKeys;
 use FancyCompliance\Models\DataExport;
 use Illuminate\Contracts\Container\Container;
@@ -39,16 +41,16 @@ final class ExportRecordsRegistrant implements DataRegistrant
 
     public function erase(SubjectKeys $keys, ErasurePlan $plan): void
     {
-        $subject = $keys->subject();
-        if ($subject !== null) {
-            $plan->delete(DataExport::TABLE, $this->app->make(ExportService::class)->eraseFor($subject));
-        }
+        $plan->delete(DataExport::TABLE, $this->app->make(ExportService::class)->eraseFor($this->subject($keys)));
     }
 
     public function holds(SubjectKeys $keys): int
     {
-        $subject = $keys->subject();
+        return $this->app->make(ExportService::class)->countFor($this->subject($keys));
+    }
 
-        return $subject === null ? 0 : $this->app->make(ExportService::class)->countFor($subject);
+    private function subject(SubjectKeys $keys): DataSubject
+    {
+        return $keys->subject() ?? throw new MissingSubjectKey('These keys name no subject; resolve them with DataRights::keysFor().');
     }
 }

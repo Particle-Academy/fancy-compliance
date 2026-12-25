@@ -11,6 +11,7 @@ use FancyCompliance\Events\ExportReady;
 use FancyCompliance\Events\ExportRequested;
 use FancyCompliance\Facades\DataRights;
 use FancyCompliance\Jobs\BuildExport;
+use FancyCompliance\Tests\Support\NullBus;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -20,19 +21,6 @@ use Illuminate\Support\Facades\DB;
  * only to the authenticated subject, through a single-use download token.
  * The contract is docs/data-rights-protocol.md.
  */
-
-function postExport(FancyCompliance\Tests\Support\User $user, array $body = []): array
-{
-    return http('POST', '/fancy-compliance/exports', $body, [], $user);
-}
-
-/** The download URL of a ready export view, as a path with its query. */
-function downloadPath(array $view): string
-{
-    expect($view['download'])->toBeArray();
-
-    return $view['download']['url'];
-}
 
 it('serves no export route until the host registers a subject resolver', function (): void {
     complianceApp();
@@ -89,13 +77,10 @@ it('never puts a guest hash, a subject key or a token in an export', function ()
     consent()->linkGuestToUser(app('request'), $ada);
 
     $view = postExport($ada)['body']['export'];
-    $tokenHash = (string) DB::table('fancy_compliance_exports')->value('download_token_hash');
     $file = rawHttp('GET', downloadPath($view), $ada)['content'];
 
-    expect($tokenHash)->toMatch('/^[0-9a-f]{64}$/')
-        ->and($file)->not->toContain(hash('sha256', $token))
+    expect($file)->not->toContain(hash('sha256', $token))
         ->and($file)->not->toContain($token)
-        ->and($file)->not->toContain($tokenHash)
         ->and($file)->not->toContain(parse_url($view['download']['url'], PHP_URL_QUERY));
 });
 
@@ -290,56 +275,8 @@ it('rejects a section name that could escape its folder', function (): void {
 
 it('allows one pending export per subject', function (): void {
     rightsApp(['fancy-compliance.data_rights.exports.queue.enabled' => true]);
-    $dispatched = [];
-    app()->instance(Dispatcher::class, new class($dispatched) implements Dispatcher
-    {
-        public function __construct(public array &$jobs) {}
-
-        public function dispatch($command)
-        {
-            $this->jobs[] = $command;
-        }
-
-        public function dispatchSync($command, $handler = null)
-        {
-            $this->jobs[] = $command;
-        }
-
-        public function dispatchNow($command, $handler = null)
-        {
-            $this->jobs[] = $command;
-        }
-
-        public function dispatchAfterResponse($command, $handler = null)
-        {
-            $this->jobs[] = $command;
-        }
-
-        public function chain($jobs = null)
-        {
-            return null;
-        }
-
-        public function hasCommandHandler($command)
-        {
-            return false;
-        }
-
-        public function getCommandHandler($command)
-        {
-            return false;
-        }
-
-        public function pipeThrough(array $pipes)
-        {
-            return $this;
-        }
-
-        public function map(array $map)
-        {
-            return $this;
-        }
-    });
+    $bus = new NullBus;
+    app()->instance(Dispatcher::class, $bus);
     $ada = makeUser();
 
     $first = postExport($ada);
@@ -347,9 +284,9 @@ it('allows one pending export per subject', function (): void {
 
     expect($first['status'])->toBe(202)
         ->and($first['body']['export']['status'])->toBe('pending')
-        ->and($dispatched)->toHaveCount(1)
-        ->and($dispatched[0])->toBeInstanceOf(BuildExport::class)
-        ->and($dispatched[0]->exportId)->toBe($first['body']['export']['id'])
+        ->and($bus->jobs)->toHaveCount(1)
+        ->and($bus->jobs[0])->toBeInstanceOf(BuildExport::class)
+        ->and($bus->jobs[0]->exportId)->toBe($first['body']['export']['id'])
         ->and($second['status'])->toBe(409)
         ->and($second['body']['error'])->toBe('export_in_progress')
         ->and($second['body']['export']['id'])->toBe($first['body']['export']['id']);

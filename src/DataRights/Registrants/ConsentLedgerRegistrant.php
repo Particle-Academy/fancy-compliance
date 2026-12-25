@@ -9,6 +9,7 @@ use FancyCompliance\DataRights\DataRegistrant;
 use FancyCompliance\DataRights\DataRightsConfig;
 use FancyCompliance\DataRights\ErasurePlan;
 use FancyCompliance\DataRights\ExportWriter;
+use FancyCompliance\DataRights\MissingSubjectKey;
 use FancyCompliance\DataRights\SubjectKeys;
 use FancyCompliance\Models\ConsentRecord;
 use FancyCompliance\Subject;
@@ -18,7 +19,9 @@ use Illuminate\Database\Query\Builder;
 /**
  * The consent ledger, `fancy-compliance.consents`. Reads the subject's `user`
  * rows under {@see SubjectKeys::CONSENT_USER}, plus the guest rows a login
- * linked to them.
+ * linked to them and to nobody else. It throws without that key, so an erasure
+ * that could not look is never reported as done; a host whose subject has no
+ * such account says so with an empty list, `'user' => []`.
  *
  * - **Export:** every row, newest first, in the history entry shape: no
  *   subject key and no guest hash.
@@ -38,6 +41,8 @@ final class ConsentLedgerRegistrant implements DataRegistrant
 
     public const RETAIN_REASON = 'Evidence of consent: the rows are kept, with the person replaced by a keyed-hash pseudonym.';
 
+    public const SHARED_REASON = 'Decisions made while signed out that cannot be tied to one person.';
+
     public function __construct(private readonly Container $app) {}
 
     public function key(): string
@@ -52,15 +57,23 @@ final class ConsentLedgerRegistrant implements DataRegistrant
 
     public function export(SubjectKeys $keys, ExportWriter $writer): void
     {
-        $rows = [];
         $user = $this->user($keys);
-        if ($user !== null) {
-            $rows = array_map(
-                static fn (ConsentRecord $row): array => ConsentHistoryEntry::fromRecord($row)->toArray(),
-                ConsentRecord::query()->where('subject_type', Subject::USER)->where('subject_id', $user)->orderByDesc('id')->get()->all(),
-            );
+        if ($user === null) {
+            $writer->json('consents', []);
+
+            return;
         }
-        $writer->json('consents', $rows);
+        $guests = $this->linkedGuests($user)['own'];
+        $rows = ConsentRecord::query()
+            ->where(fn ($both) => $both
+                ->where(fn ($q) => $q->where('subject_type', Subject::USER)->where('subject_id', $user))
+                ->orWhere(fn ($q) => $q->where('subject_type', Subject::GUEST)->whereIn('subject_id', $guests)))
+            ->lazyByIdDesc(500);
+        $writer->rows('consents', (static function () use ($rows): iterable {
+            foreach ($rows as $row) {
+                yield ConsentHistoryEntry::fromRecord($row)->toArray();
+            }
+        })());
     }
 
     public function erase(SubjectKeys $keys, ErasurePlan $plan): void
@@ -70,8 +83,9 @@ final class ConsentLedgerRegistrant implements DataRegistrant
         if ($user === null) {
             return;
         }
-        $guests = $this->linkedGuests($user);
+        ['own' => $guests, 'shared' => $shared] = $this->linkedGuests($user);
         $table = $this->table();
+        $plan->retain($table, $this->guestRows($shared)->count(), self::SHARED_REASON);
 
         if ($mode === DataRightsConfig::CONSENTS_DELETE) {
             $rows = $this->userRows($user)->delete() + $this->guestRows($guests)->delete();
@@ -81,11 +95,14 @@ final class ConsentLedgerRegistrant implements DataRegistrant
         }
 
         $pseudonym = $plan->pseudonym();
-        $rekey = ['subject_type' => self::ERASED, 'subject_id' => $pseudonym];
+        // created_at is written back as it is: on MySQL before 8.0.2 and MariaDB before 10.10 the
+        // column updates itself with the row otherwise, and the time of the decision is the evidence.
+        $keepTime = ['created_at' => $this->db()->raw('created_at')];
+        $rekey = ['subject_type' => self::ERASED, 'subject_id' => $pseudonym, ...$keepTime];
         $rows = $this->guestRows($guests)->update($rekey) + $this->userRows($user)->update($rekey);
         // A linked row keeps saying it was linked, but no longer says from which cookie.
         $this->db()->table($table)->where('subject_type', self::ERASED)->where('subject_id', $pseudonym)
-            ->whereNotNull('linked_from')->update(['linked_from' => $pseudonym]);
+            ->whereNotNull('linked_from')->update(['linked_from' => $pseudonym, ...$keepTime]);
         $plan->retain($table, $rows, self::RETAIN_REASON, rekeyed: true);
     }
 
@@ -93,20 +110,37 @@ final class ConsentLedgerRegistrant implements DataRegistrant
     {
         $user = $this->user($keys);
 
-        return $user === null ? 0 : $this->userRows($user)->count() + $this->guestRows($this->linkedGuests($user))->count();
+        return $user === null ? 0 : $this->userRows($user)->count() + $this->guestRows($this->linkedGuests($user)['own'])->count();
     }
 
+    /** Null only when the host says, with an empty list, that this person never had an account consent is recorded for. */
     private function user(SubjectKeys $keys): ?string
     {
-        $id = $keys->get(SubjectKeys::CONSENT_USER);
+        $id = $keys->require(SubjectKeys::CONSENT_USER);
+        if ($id === []) {
+            return null;
+        }
+        if (! is_string($id) && ! is_int($id)) {
+            throw new MissingSubjectKey('The ['.SubjectKeys::CONSENT_USER.'] key must be the auth identifier consent rows are recorded under.');
+        }
 
-        return is_string($id) || is_int($id) ? (string) $id : null;
+        return (string) $id;
     }
 
-    /** @return list<string> */
+    /**
+     * The guest cookies a login linked to this user: `own`, and `shared` when
+     * another user was linked from the same one (a shared browser), whose rows
+     * cannot be said to be this person's.
+     *
+     * @return array{own: list<string>, shared: list<string>}
+     */
     private function linkedGuests(string $user): array
     {
-        return $this->userRows($user)->whereNotNull('linked_from')->distinct()->pluck('linked_from')->map(fn ($v) => (string) $v)->all();
+        $all = $this->userRows($user)->whereNotNull('linked_from')->distinct()->pluck('linked_from')->map(fn ($v) => (string) $v)->all();
+        $shared = $this->db()->table($this->table())->where('subject_type', Subject::USER)->where('subject_id', '!=', $user)
+            ->whereIn('linked_from', $all)->distinct()->pluck('linked_from')->map(fn ($v) => (string) $v)->all();
+
+        return ['own' => array_values(array_diff($all, $shared)), 'shared' => $shared];
     }
 
     private function userRows(string $user): Builder
@@ -117,7 +151,7 @@ final class ConsentLedgerRegistrant implements DataRegistrant
     /** @param list<string> $hashes */
     private function guestRows(array $hashes): Builder
     {
-        return $this->db()->table($this->table())->where('subject_type', Subject::GUEST)->whereIn('subject_id', $hashes === [] ? [''] : $hashes);
+        return $this->db()->table($this->table())->where('subject_type', Subject::GUEST)->whereIn('subject_id', $hashes);
     }
 
     private function table(): string

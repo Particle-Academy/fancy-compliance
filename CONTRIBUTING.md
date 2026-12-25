@@ -41,11 +41,14 @@ append-only consent ledger, and a server gate. Its UI is
     holds the registry (`register`; `registerFirstParty` for this package's own, which own the
     `fancy-compliance.` prefix), `confirmRecent`, `blockErasure`, `onErasureRequested`,
     `holdings`. `SubjectKeys::subject()` is the subject the keys were resolved for.
+    `SubjectKeys::require()` throws `MissingSubjectKey`; every registrant here uses it.
   - `Registrants\ConsentLedgerRegistrant` (`fancy-compliance.consents`) and
     `ExportRecordsRegistrant` (`fancy-compliance.exports`), registered in the singleton, first.
   - `ExportService` + `ExportBundle` / `ExportWriter` / `ExportLimitExceeded`; `Jobs\BuildExport`.
+    `ExportBundle` writes to a `TemporaryFile`; `ExportCipher` encrypts it a chunk at a time.
     `Http\ExportController`: `{prefix}/exports[/{id}[/download]]`.
-  - `ErasureService` + `ErasurePlan`; `Http\ErasureController`: `{prefix}/erasure[/{id}[/cancel]]`;
+  - `ErasureService` + `ErasurePlan`; `ErasureHeld` (the key is not the request's), `ClaimLost`
+    (another worker took over), `FailureCode` (what may be stored or printed of an exception); `Http\ErasureController`: `{prefix}/erasure[/{id}[/cancel]]`;
     `Console\ErasureDueCommand` (`fancy-compliance:erasure-due --dry-run --retry`).
   - `Http\DataRightsResponses`: the shared order (404 not configured, 401, 422, 403, 423) and
     error bodies. `DataRightsConfig` reads every setting with defaults; a present but invalid
@@ -87,18 +90,38 @@ append-only consent ledger, and a server gate. Its UI is
 - **The ledger entry `ConsentHistoryEntry::toArray()` shape** is a contract with the UI's
   `ConsentHistoryEntry` type: change it only additively.
 - **No unauthenticated path to an export or an erasure.** A download needs the authenticated
-  subject AND a single-use token (stored as SHA-256); every read of a ready export issues a
-  fresh one and a download spends it. Never add a signed-URL-only or emailed link.
+  subject AND a single-use token. The token is an HMAC of the id and `download_generation`,
+  never stored; a download moves the generation on with a conditional update, so of two at once
+  one wins. Reading must not change it. Never add a signed-URL-only or emailed link.
 - **Re-authentication before requesting an export or an erasure is on by default** and is
   checked after the authoriser. Status, download and cancel never ask for it.
 - **No raw subject at rest in the data-rights tables.** Exports store a keyed hash and hold
   the subject encrypted only until built; erasure requests hold it encrypted only while they
   can still run (cleared on executed and cancelled); the audit trail only ever has the
-  erasure pseudonym. Error details stay in the audit trail, never in a view.
+  erasure pseudonym. No exception message is stored or printed anywhere: `FailureCode::of()` only.
 - **Erasure without `FANCY_COMPLIANCE_ERASURE_KEY` (32+ bytes) records nothing (503).**
-- **Each registrant erases in its own transaction**; a failure leaves the request
-  `partially_executed`, and a resume skips registrants already `done`. Executed and
-  cancelled requests never run again. Cancelling touches no data.
+- **Every state change is a conditional update whose affected rows decide who won**, never a
+  read followed by a save. An erasure is run only under a claim (`claim`, `claimed_at`);
+  `underClaim()` checks it before and after the work. On MySQL an update that changes nothing
+  counts 0 rows, so 0 alone is not a lost claim.
+- **One active request per person is a unique `active_key`**, null once the request is over. The
+  checks before the insert only give the better answer.
+- **Each registrant erases in one transaction with its saved result and its audit row**; a
+  failure leaves the request `partially_executed`, and a resume skips registrants already
+  `done`. Executed and cancelled requests never run again. Cancelling touches no data.
+- **An erasure runs on what was fixed when it was requested**: the subject, its keys and the
+  registrants expected. A registrant gone since is a failure. The erasure key must still give
+  the stored pseudonym, or the request is held.
+- **The export records' registrant runs last**, and an export is made ready only if its row is
+  still pending; otherwise its file is deleted.
+- **A disk call that returns false is a failure** (Laravel's disks do that by default). A file
+  that could not be deleted keeps its `path`, so the next run tries again.
+- **Only the consent guard names a person**, here as in the login link
+  (`ConsentManager::pinToConsentGuard()`).
+- **Migrations are loaded, never published**, one file at a time, skipping any the host has a
+  copy of under the same name after the date. Time columns are `dateTime`, not `timestamp`: an
+  old MySQL or MariaDB gives the first `timestamp` of a table an ON UPDATE. The consents table
+  predates that rule, so an update of it writes `created_at` back.
 - **The consent ledger is re-keyed or deleted only by `ConsentLedgerRegistrant`, through the
   query builder.** The model guard stays; erasure and retention are the only sanctioned writes.
 - **Limits are counted from the tables** (pending, per day), so they hold across cache flushes.
@@ -110,6 +133,13 @@ append-only consent ledger, and a server gate. Its UI is
 Pest 5 on a hand-built kernel (`tests/Support/TestApp.php`, no testbench), in-memory SQLite.
 `tests/Stubs/Inertia/Inertia.php` stands in for inertia-laravel's facade (autoload-dev only).
 `php tests/lint.php` lints every PHP file.
+
+- **Races use two real processes on one SQLite file** (`RaceTest`): a query listener in the test
+  starts `tests/Support/worker.php` at the exact point between a read and a write.
+- `ExportMemoryTest` builds real exports in a process with `memory_limit=128M`. Keep it passing
+  when you change the default `max_bytes`.
+- `tests/Fixtures/database-0.1.2.sql` was written by running release 0.1.2, not by hand. Do not
+  edit it; an upgrade test on a database we made up proves nothing.
 
 ```bash
 composer test     # Pest 5, hand-built Laravel kernel, in-memory SQLite
