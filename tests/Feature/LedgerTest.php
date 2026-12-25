@@ -227,6 +227,32 @@ it('links a guest decision to the user on login, by appending', function (): voi
         ->and(consent()->allows('analytics'))->toBeTrue();
 });
 
+it('does not link a guest decision to a user when somebody signs in on another guard', function (array $config, string $guard, bool $linked): void {
+    complianceApp($config);
+    $user = makeUser();
+    makeRequest('POST', '/', [], $user);
+    consent()->record([], 'preferences');
+
+    // Another person's browser: a guest there accepts everything, then signs in with the same id.
+    Carbon::setTestNow('2026-11-05 12:10:00');
+    makeRequest('POST');
+    consent()->record(['analytics', 'marketing'], 'banner');
+    $token = consent()->pendingGuestCookie(app('request'))->getValue();
+    // An admin panel may switch the default guard while it handles a request.
+    config()->set('auth.defaults.guard', $guard);
+    makeRequest('POST', '/login', [GUEST_COOKIE => $token], $user);
+    event(new Login($guard, $user, false));
+
+    makeRequest('GET', '/', [], $user);
+    expect(consent()->allows('analytics'))->toBe($linked)
+        ->and(ledgerRows())->toHaveCount($linked ? 3 : 2);
+})->with([
+    'another guard than the default' => [['auth.defaults.guard' => 'web'], 'admin', false],
+    'another guard than the configured one' => [['auth.defaults.guard' => 'admin', 'fancy-compliance.guard' => 'web'], 'admin', false],
+    'the default guard' => [['auth.defaults.guard' => 'web'], 'web', true],
+    'the configured guard' => [['auth.defaults.guard' => 'web', 'fancy-compliance.guard' => 'members'], 'members', true],
+]);
+
 it('does not let an older guest decision overwrite a newer one the user made', function (): void {
     makeRequest('POST');
     consent()->record(['analytics', 'marketing'], 'banner');

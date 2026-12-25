@@ -89,6 +89,21 @@ compliance with any law. Have it reviewed by a lawyer before relying on it.
 - **Docs:** `AGENTS.md` is now the guide to using this package (install, its entries on the Fancy MCP catalog server, API essentials, traps). The contributor notes it held moved to `CONTRIBUTING.md`, and `CLAUDE.md` is now a symlink to it. The README points to the MCP server and to `AGENTS.md`. No code changed; nothing to do.
 - CI: re-pin org third-party allowlist to 2614224
 
+## [0.1.3] - 2026-12-25
+
+### Security
+
+- **A sign-in on another guard could change a different person's consent.** On login, a
+  guest's decision is linked to the person who signs in. That happened for every guard, so
+  in an app with, say, a `web` and an `admin` guard, an admin with id 1 signing in linked
+  that browser's guest decision to user 1, and could turn user 1's refusal into a consent.
+  It now happens only for the guard whose user is the subject: `fancy-compliance.guard`, or
+  your default guard when that is null.
+  **Consumer action:** update. With one guard, nothing else. If the people who give consent
+  sign in on a guard that is not your default, set `fancy-compliance.guard` to it; until you
+  do, their guest decision is not linked and they are asked again. If you had several guards,
+  look for ledger rows with the action `link` whose user never signed in at that time.
+
 ## [0.1.2] - 2026-11-07
 
 ### Fixed

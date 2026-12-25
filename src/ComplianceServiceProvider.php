@@ -115,7 +115,14 @@ final class ComplianceServiceProvider extends ServiceProvider
             );
         }
 
-        $this->app->make('events')->listen(Login::class, function (Login $event): void {
+        // Only the guard whose user is the subject. A person on another guard is somebody else,
+        // even with the same id. The default is read here, because an admin panel may switch it
+        // while it handles a request.
+        $default = (string) $config->get('auth.defaults.guard', 'web');
+        $this->app->make('events')->listen(Login::class, function (Login $event) use ($config, $default): void {
+            if ($event->guard !== ($config->get('fancy-compliance.guard') ?? $default)) {
+                return;
+            }
             $this->app->make(ConsentManager::class)->linkGuestToUser($this->app->make('request'), $event->user);
         });
     }
