@@ -9,6 +9,7 @@ use FancyCompliance\Contracts\ConsentGate;
 use FancyCompliance\Models\ConsentRecord;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Symfony\Component\HttpFoundation\Cookie;
@@ -41,24 +42,63 @@ final class ConsentManager implements ConsentGate
     }
 
     /**
-     * The guards whose sign-in links a guest's decision: `fancy-compliance.login_guards`,
-     * or {@see self::guard()}. A Sanctum guard never signs anybody in itself, so
-     * for one it is the session guards Sanctum reads (`sanctum.guard`).
+     * The signed-in person this request's consent belongs to, or null.
      *
-     * @return list<string>
+     * With no guard named in the config, a person signed in another way (an API
+     * token, say) counts too when they come from the same user table as the
+     * people on {@see self::guard()}. Staff with a table of their own never do.
      */
-    public function loginGuards(): array
+    public function user(Request $request): ?Authenticatable
     {
-        $guards = $this->config('login_guards');
-        if ($guards === null) {
-            $config = $this->app->make('config');
-            $guard = $this->guard();
-            $guards = $config->get("auth.guards.{$guard}.driver") === 'sanctum'
-                ? $config->get('sanctum.guard', ['web'])
-                : $guard;
+        $user = $request->user($this->guard());
+        if ($user === null && $this->config('guard') === null) {
+            $other = $request->user();
+            $user = $other instanceof Authenticatable && $this->sharesUserTable($other) ? $other : null;
         }
 
-        return array_values(array_filter((array) $guards, is_string(...)));
+        return $user instanceof Authenticatable ? $user : null;
+    }
+
+    /**
+     * Whether a sign-in links a guest's decision to the user: on a guard listed in
+     * `fancy-compliance.login_guards`, or, when that is null, on {@see self::guard()},
+     * on a session guard Sanctum reads when that is a Sanctum guard, or on any
+     * guard whose people come from the same user table.
+     */
+    public function linksLogin(string $guard, Authenticatable $user): bool
+    {
+        $listed = $this->config('login_guards');
+        if ($listed !== null) {
+            return in_array($guard, (array) $listed, true);
+        }
+        if ($guard === $this->guard()) {
+            return true;
+        }
+        $config = $this->app->make('config');
+        if ($config->get('auth.guards.'.$this->guard().'.driver') === 'sanctum') {
+            return in_array($guard, (array) $config->get('sanctum.guard', ['web']), true);
+        }
+
+        return $this->sharesUserTable($user);
+    }
+
+    /** Whether an id means the same person for this user and for the users of {@see self::guard()}. */
+    private function sharesUserTable(Authenticatable $user): bool
+    {
+        $config = $this->app->make('config');
+        $provider = $config->get('auth.guards.'.$this->guard().'.provider');
+        $model = is_string($provider) ? $config->get("auth.providers.{$provider}.model") : null;
+        if (! is_string($model) || ! $user instanceof $model) {
+            return false;
+        }
+        if (! $user instanceof Model) {
+            return true;
+        }
+        // A subclass may keep its own table, and then its ids are other people.
+        $member = new $model;
+
+        return $user->getTable() === $member->getTable()
+            && $user->getConnection()->getName() === $member->getConnection()->getName();
     }
 
     public function categories(): Categories
@@ -178,8 +218,8 @@ final class ConsentManager implements ConsentGate
     /** Who this request's consent belongs to, or null for a guest who has never decided. */
     public function subject(Request $request): ?Subject
     {
-        $user = $request->user($this->guard());
-        if ($user instanceof Authenticatable) {
+        $user = $this->user($request);
+        if ($user !== null) {
             return Subject::user($user->getAuthIdentifier());
         }
         $token = $this->guestToken($request);

@@ -5,9 +5,12 @@ declare(strict_types=1);
 use FancyCompliance\InvalidConsentInput;
 use FancyCompliance\LedgerIsAppendOnly;
 use FancyCompliance\Models\ConsentRecord;
+use FancyCompliance\Tests\Support\TestApp;
+use FancyCompliance\Tests\Support\User;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\ServiceProvider;
 
 beforeEach(fn () => complianceApp());
 
@@ -279,6 +282,88 @@ it('reads and records only the consent of the person on its own guard, even on a
     'with the default guard' => [[]],
     'with the guard named' => [['fancy-compliance.guard' => 'web']],
 ]);
+
+it('knows a member who calls with an API token, and does not take staff for one', function (): void {
+    complianceApp(twoKindsOfUser());
+    $member = makeUser();
+    makeRequest('POST', '/', [], $member);
+    consent()->record(['analytics'], 'banner');
+
+    // `auth:sanctum` or `auth:api`: nobody on `web`, somebody on the guard that is now the default.
+    $token = fn (User $user) => makeRequest('POST', '/api')->setUserResolver(fn (?string $guard = null) => $guard === null ? $user : null);
+    $token($member);
+    expect(consent()->allows('analytics'))->toBeTrue();
+    consent()->withdraw();
+    expect(ledgerRows())->toHaveCount(2)->and(ledgerRows()[1]->subject_type)->toBe('user');
+
+    makeRequest('GET', '/', [], $member);
+    expect(consent()->allows('analytics'))->toBeFalse();
+
+    consent()->record(['analytics'], 'preferences');
+    $token(staffMember($member->id));
+    expect(consent()->allows('analytics'))->toBeFalse()->and(consent()->state()->needsConsent())->toBeTrue();
+});
+
+it('accepts only the named guard when one is named', function (): void {
+    complianceApp([...twoKindsOfUser(), 'fancy-compliance.guard' => 'web']);
+    $member = makeUser();
+    makeRequest('POST', '/', [], $member);
+    consent()->record(['analytics'], 'banner');
+
+    makeRequest('GET', '/api')->setUserResolver(fn (?string $guard = null) => $guard === null ? $member : null);
+    expect(consent()->allows('analytics'))->toBeFalse();
+});
+
+it('links a sign-in on another guard only when its people share the user table', function (string $guard, bool $isStaff, bool $linked): void {
+    complianceApp(twoKindsOfUser());
+    $member = makeUser();
+    makeRequest('POST');
+    consent()->record(['analytics'], 'banner');
+    $cookie = consent()->pendingGuestCookie(app('request'))->getValue();
+
+    makeRequest('POST', '/login', [GUEST_COOKIE => $cookie]);
+    event(new Login($guard, $isStaff ? staffMember($member->id) : $member, false));
+
+    expect(ledgerRows())->toHaveCount($linked ? 2 : 1);
+})->with([
+    'staff with their own table' => ['admin', true, false],
+    'a second guard over the member table' => ['portal', false, true],
+]);
+
+it('takes the default guard another provider sets while the app boots, and not one set later', function (): void {
+    TestApp::boot(['auth.defaults.guard' => 'web'], providers: [new class(app()) extends ServiceProvider
+    {
+        public function boot(): void
+        {
+            config()->set('auth.defaults.guard', 'members');
+        }
+    }]);
+    config()->set('auth.defaults.guard', 'admin');
+
+    expect(consent()->guard())->toBe('members');
+});
+
+/** Members on `web` and `portal`, staff on `admin` with a table of their own. */
+function twoKindsOfUser(): array
+{
+    return [
+        'auth.defaults.guard' => 'web',
+        'auth.guards' => ['web' => ['provider' => 'users'], 'portal' => ['provider' => 'users'], 'admin' => ['provider' => 'staff']],
+        'auth.providers' => ['users' => ['model' => User::class], 'staff' => ['model' => User::class]],
+    ];
+}
+
+/** Extends the member model but has its own table, so its ids are other people. */
+function staffMember(int $id): User
+{
+    $staff = new class extends User
+    {
+        protected $table = 'staff';
+    };
+    $staff->id = $id;
+
+    return $staff;
+}
 
 it('does not let an older guest decision overwrite a newer one the user made', function (): void {
     makeRequest('POST');

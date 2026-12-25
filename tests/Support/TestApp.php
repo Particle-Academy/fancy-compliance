@@ -40,8 +40,9 @@ final class TestApp
      * @param  array<string, mixed>  $config  dotted keys merged over the defaults
      * @param  array<string, list<string>>|null  $kernelGroups  when given, a real HTTP kernel
      *                                                          owns the middleware groups, as in a Laravel 11+ app
+     * @param  list<\Illuminate\Support\ServiceProvider>  $providers  the host's own, registered after this package's
      */
-    public static function boot(array $config = [], string $env = 'testing', ?array $kernelGroups = null): Application
+    public static function boot(array $config = [], string $env = 'testing', ?array $kernelGroups = null, array $providers = []): Application
     {
         $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'fancy-compliance-tests';
         foreach (['/config', '/views', '/compiled', '/lang'] as $dir) {
@@ -82,6 +83,9 @@ final class TestApp
             $app->make(HttpKernelContract::class)->setMiddlewareGroups($kernelGroups);
         }
         $app->register(ComplianceServiceProvider::class);
+        foreach ($providers as $provider) {
+            $app->register($provider);
+        }
 
         self::migrate(dirname(__DIR__, 2).'/database/migrations');
         Schema::create('users', function (Blueprint $table): void {

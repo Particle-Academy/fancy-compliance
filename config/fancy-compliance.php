@@ -67,19 +67,19 @@ return [
 
     /*
     | The guard whose user is the subject when someone is signed in. Null is
-    | the default guard your app boots with. Somebody signed in on another
-    | guard is a different person, even with the same id, and is a guest here.
-    | `auth:admin` does not change it. If your members sign in only by API
-    | token, name that guard.
+    | the default guard your app boots with, plus anybody signed in another
+    | way (an API token) from the same user table. Staff with a table of their
+    | own are guests here, even with the same id as a member; `auth:admin`
+    | does not change that. Name a guard to accept that guard only. Name a
+    | token guard only if everybody it signs in is the same kind of user.
     */
     'guard' => null,
 
     /*
     | The guards whose sign-in carries a guest's decision over to the user.
-    | Null is the guard above; for a Sanctum guard it is the session guards in
-    | `sanctum.guard`. List them when your guard is another kind of token
-    | guard, whose people sign in through a session guard. Name only guards
-    | that sign in the same people.
+    | Null is the guard above, the session guards Sanctum reads when that is
+    | a Sanctum guard, and any guard with the same user table. List them if
+    | your people sign in through a guard this cannot work out.
     */
     'login_guards' => null,
 

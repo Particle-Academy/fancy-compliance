@@ -23,22 +23,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     followed the guard the middleware switched to. Admin 1 got member 1's consent, and a
     decision recorded there went into member 1's ledger.
 
-  Both now use only the guard whose user is the subject: `fancy-compliance.guard`, or the
-  default guard your app boots with when that is null.
+  Consent now belongs to the user of one guard: `fancy-compliance.guard`, or the default guard
+  your app boots with when that is null. With it null, people signed in another way, such as
+  by API token, still count when they come from the same user table.
 
-  **Consumer action:** update. With one guard, nothing else. Otherwise:
-  - If the people who give consent sign in on a guard that is not your default, or only by API
-    token, set `fancy-compliance.guard` to it. Until you do, they are treated as guests.
-  - Sanctum needs no setting: sign-ins on the guards in `sanctum.guard` are linked. If
-    `fancy-compliance.guard` is another kind of token guard, list the session guards those
-    people sign in through in `fancy-compliance.login_guards`.
+  **Consumer action:** update. If all your users are in one table, nothing else, with or
+  without API tokens. Otherwise:
+  - If the people who give consent sign in on a guard that is not your default, set
+    `fancy-compliance.guard` to it. Until you do, they are treated as guests.
+  - If you name a Sanctum guard, everybody it signs in must be the same kind of user: with two
+    kinds, or with a staff guard in `sanctum.guard`, equal ids are still mixed up.
+  - If middleware changes your default guard, per tenant for example, set
+    `fancy-compliance.guard` in the same place.
   - If you had several guards, look in the ledger for rows whose user did not decide or sign
     in at that time. Sign-in links have the action `link`.
 
 ### Added
 
 - `fancy-compliance.login_guards`: the guards whose sign-in links a guest's decision. Null
-  chooses as described above, so you only need it for a custom token guard.
+  works them out, so you only need it for a guard the package cannot place, such as a custom
+  token guard without a user provider.
 
 ## [0.1.2] - 2026-11-07
 
