@@ -16,7 +16,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $pseudonym
  * @property string|null $active_key the pseudonym until executed, cancelled or closed, null after: unique, so one at a time
  * @property string|null $subject encrypted JSON {type, id, keys}: the keys as they were when it was requested
- * @property string|null $subject_hash keyed hash under the app key, while unfinished: finds requests made under another erasure key
+ * @property string|null $subject_hash keyed hash under the app key: finds requests made under another erasure key. Null once cancelled or executed; a closed one keeps it until an erasure of the person is executed
  * @property string|null $superseded_by a newer request for the same subject: this one is held, never run
  * @property list<string>|null $registrants the registrant keys expected to answer, as registered when it was requested
  * @property string $status pending | cancelled | executing | executed | partially_executed | closed

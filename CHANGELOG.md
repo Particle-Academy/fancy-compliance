@@ -87,14 +87,16 @@ served until you register a subject resolver. What to do:
   longer registered, leaves the request `partially_executed`. **Schedule
   `fancy-compliance:erasure-due --retry`**, which runs the due ones and resumes those. One
   unfinished request per subject; a request stopped for `erasure.stale_minutes` (60) is picked
-  up again. A key name that was missing when the person asked is added on a later run; a stored
-  value is never replaced. Hooks `DataRights::blockErasure()` (asked again just before executing) and
-  `onErasureRequested()`; events `ErasureRequested`, `ErasureCancelled` and `ErasureExecuted`,
-  which carries what each registrant did. `ErasureExecuted` and the audit trail speak only when
+  up again. A key name that was missing when the person asked is added on a later run, unless a
+  key it does have now has another value; a stored value is never replaced. **Never give the id of
+  a deleted account to a new one.** The person sees and cancels a request whatever the erasure key
+  is now, and cancelling one cancels every one of theirs that is waiting. Hooks `DataRights::blockErasure()` (asked again just before executing) and
+  `onErasureRequested()`; events `ErasureRequested`, `ErasureCancelled`, `ErasureClosed` and
+  `ErasureExecuted`, which carries what each registrant did. `ErasureExecuted` and the audit trail speak only when
   the status or a result changed, so act on `status` `executed`, in a queued listener.
 - **`fancy-compliance:erasure-close {id} --reason=`** ends one request that can never finish (a
   lost erasure or app key, a registrant gone for good). The request becomes `closed`, never
-  `executed`; it erases nothing and records the reason.
+  `executed`; it erases nothing and records the reason. One that can still run needs `--force`.
 - **An old request is never run after a newer one.** When the erasure key changed and the person
   asked again, the older request is held, even if its key comes back, until you close it.
 - **`fancy_compliance_erasures`**, an append-only audit trail naming the subject only by an
@@ -110,8 +112,8 @@ served until you register a subject resolver. What to do:
   tables go through `ExportWriter::rows()`, one row at a time. On erasure the consent ledger is, by default, kept as
   evidence and re-keyed to the pseudonym, along with the guest rows a login linked
   (`erasure.consents` = `pseudonymise`); `delete` removes it instead. The export holds the same
-  rows. Guest rows of a browser two accounts signed in from are left alone and listed as kept; the
-  export counts them in `not_included`, with the reason.
+  rows. Guest rows of a browser two accounts signed in from are kept and listed as kept; the
+  export counts them in `not_included`, with the reason, also after one of the two was erased.
 - **Re-authentication before requesting an export or an erasure, on by default**
   (`data_rights.reauth.required`, `window_minutes` 10). The default reads Laravel's
   `password.confirm` timestamp; `DataRights::confirmRecent()` takes the host's own check.

@@ -40,6 +40,9 @@ final class ConsentLedgerRegistrant implements DataRegistrant
 
     public const ERASED = 'erased';
 
+    /** In `linked_from` of a guest row: accounts shared this browser, and one of them was erased. It names nobody. */
+    public const SHARED = 'shared';
+
     public const RETAIN_REASON = 'Evidence of consent: the rows are kept, with the person replaced by a keyed-hash pseudonym.';
 
     public const SHARED_REASON = 'Decisions made while signed out that cannot be tied to one person.';
@@ -91,6 +94,13 @@ final class ConsentLedgerRegistrant implements DataRegistrant
         ['own' => $guests, 'shared' => $shared] = $this->linkedGuests($user);
         $table = $this->table();
         $plan->retain($table, $this->guestRows($shared)->count(), self::SHARED_REASON);
+        // created_at is written back as it is: on MySQL before 8.0.2 and MariaDB before 10.10 the
+        // column updates itself with the row otherwise, and the time of the decision is the evidence.
+        $keepTime = ['created_at' => $this->db()->raw('created_at')];
+        // Once this person's rows are gone, only the mark says these are not simply the other one's.
+        if ($shared !== []) {
+            $this->guestRows($shared)->update(['linked_from' => self::SHARED, ...$keepTime]);
+        }
 
         if ($mode === DataRightsConfig::CONSENTS_DELETE) {
             $rows = $this->userRows($user)->delete() + $this->guestRows($guests)->delete();
@@ -100,9 +110,6 @@ final class ConsentLedgerRegistrant implements DataRegistrant
         }
 
         $pseudonym = $plan->pseudonym();
-        // created_at is written back as it is: on MySQL before 8.0.2 and MariaDB before 10.10 the
-        // column updates itself with the row otherwise, and the time of the decision is the evidence.
-        $keepTime = ['created_at' => $this->db()->raw('created_at')];
         $rekey = ['subject_type' => self::ERASED, 'subject_id' => $pseudonym, ...$keepTime];
         $rows = $this->guestRows($guests)->update($rekey) + $this->userRows($user)->update($rekey);
         // A linked row keeps saying it was linked, but no longer says from which cookie.
@@ -134,16 +141,18 @@ final class ConsentLedgerRegistrant implements DataRegistrant
 
     /**
      * The guest cookies a login linked to this user: `own`, and `shared` when
-     * another user was linked from the same one (a shared browser), whose rows
-     * cannot be said to be this person's.
+     * another user was linked from the same one (a shared browser), or was
+     * until they were erased, whose rows cannot be said to be this person's.
      *
      * @return array{own: list<string>, shared: list<string>}
      */
     private function linkedGuests(string $user): array
     {
         $all = $this->userRows($user)->whereNotNull('linked_from')->distinct()->pluck('linked_from')->map(fn ($v) => (string) $v)->all();
-        $shared = $this->db()->table($this->table())->where('subject_type', Subject::USER)->where('subject_id', '!=', $user)
-            ->whereIn('linked_from', $all)->distinct()->pluck('linked_from')->map(fn ($v) => (string) $v)->all();
+        $others = $this->db()->table($this->table())->where('subject_type', Subject::USER)->where('subject_id', '!=', $user)
+            ->whereIn('linked_from', $all)->distinct()->pluck('linked_from');
+        $marked = $this->guestRows($all)->where('linked_from', self::SHARED)->distinct()->pluck('subject_id');
+        $shared = $others->concat($marked)->map(fn ($v) => (string) $v)->unique()->values()->all();
 
         return ['own' => array_values(array_diff($all, $shared)), 'shared' => $shared];
     }

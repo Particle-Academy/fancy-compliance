@@ -39,7 +39,8 @@ final readonly class ConsentHistoryEntry
             policyVersion: $row->policy_version,
             source: $row->source,
             at: $row->created_at->toImmutable()->utc(),
-            linked: $row->linked_from !== null,
+            // On a guest row it marks a shared browser (ConsentLedgerRegistrant::SHARED), not a link.
+            linked: $row->subject_type !== Subject::GUEST && $row->linked_from !== null,
         );
     }
 

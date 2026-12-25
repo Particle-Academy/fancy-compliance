@@ -62,10 +62,14 @@ find it with `search-backend-packages` (stack `php`). The UI half is
 - **In a registrant, read keys with `$k->require('user')`, not `$k->get('user')`.** A null in a
   `where()` matches other people's rows.
 - **Changing the erasure key holds every open request** until the old key is back. If the person
-  asked again meanwhile, the old request is never run: close it.
+  asked again meanwhile, the old request is never run: close it. Cancelling one cancels every
+  waiting request of that person.
+- **Never reuse the id of a deleted account.** An erasure that is still open could be given the
+  new person's keys.
 - **A request that can never finish** is ended by a person who operates the app, with
   `php artisan fancy-compliance:erasure-close <id> --reason="..."`. It erases nothing and is not
-  `executed`. Do not run it to make a warning go away: first fix the cause and retry.
+  `executed`. Do not run it to make a warning go away: first fix the cause and retry. One that
+  can still run is refused without `--force`; never add that for an agent's own reasons.
 - **`Events\ErasureExecuted` can come more than once** for one request. Act on `status`
   `executed`, in a queued listener.
 - **SQL Server is not supported**: its unique indexes allow one null.

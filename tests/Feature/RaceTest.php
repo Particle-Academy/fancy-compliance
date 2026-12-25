@@ -237,16 +237,18 @@ it('records one deletion when two are requested at once, so cancelling it leaves
 });
 
 it('makes a takeover wait for the registrant that is working, and then finds it has moved on', function (): void {
-    $db = sharedApp();
+    // SQLite refuses at once, whatever the timeout, when two transactions that began by reading both want to write.
+    $config = ['database.connections.sqlite.transaction_mode' => 'IMMEDIATE'];
+    $db = sharedApp($config);
     $ada = makeUser();
     noteFor($ada);
     $waited = null;
     $other = null;
-    DataRights::register(registrant('app.notes', erase: function (SubjectKeys $k, ErasurePlan $p) use (&$waited, &$other, $db): void {
+    DataRights::register(registrant('app.notes', erase: function (SubjectKeys $k, ErasurePlan $p) use (&$waited, &$other, $db, $config): void {
         $p->delete('notes', DB::table('notes')->where('owner', (string) $k->get('user'))->delete());
         // An hour goes by. To the other worker this one looks dead.
         Carbon::setTestNow('2026-12-06 01:00:01');
-        $other = start($db, 'execute', ['id' => DB::table('fancy_compliance_erasure_requests')->value('id')]);
+        $other = start($db, 'execute', ['id' => DB::table('fancy_compliance_erasure_requests')->value('id'), 'config' => $config]);
         $waited = otherIsWaiting();
     }));
     $id = postErasure($ada)['body']['erasure']['id'];

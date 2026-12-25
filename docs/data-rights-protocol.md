@@ -144,7 +144,8 @@ download tokens, guest cookie hashes) and other people's personal data.
 ### `GET {prefix}/erasure`
 
 `200 {"erasure": ErasureView | null, "graceDays": 30}`: the subject's unfinished
-request when there is one, otherwise the latest.
+request when there is one, otherwise the latest. A request that a newer one replaced
+(possible only after the host changed its erasure key) is not shown.
 
 ### `POST {prefix}/erasure`
 
@@ -159,7 +160,8 @@ most one unfinished request; after `executed`, `cancelled` or `closed` a new one
 
 ### `POST {prefix}/erasure/{id}/cancel`
 
-Only while `pending`. `200 {"erasure": ErasureView}`, now `cancelled`. Cancelling
+Only while `pending`. `200 {"erasure": ErasureView}`, now `cancelled`, and so is every
+other request of the subject that was `pending`. Cancelling
 touches no data. Of a cancel and an execution at once exactly one wins: `200` means
 nothing was deleted, `409 not_cancellable` means the execution had started.
 

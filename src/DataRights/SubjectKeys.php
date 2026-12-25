@@ -79,6 +79,12 @@ final readonly class SubjectKeys
         return $this->keys;
     }
 
+    /** @return array<string, mixed> without the empty strings, which count as missing */
+    public function present(): array
+    {
+        return array_filter($this->keys, static fn (mixed $value): bool => $value !== '');
+    }
+
     /**
      * The subject these keys were resolved for, when they came from
      * `DataRights::keysFor()`. For a package's own records keyed by the subject

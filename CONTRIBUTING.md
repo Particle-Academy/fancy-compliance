@@ -98,8 +98,9 @@ append-only consent ledger, and a server gate. Its UI is
   checked after the authoriser. Status, download and cancel never ask for it.
 - **No raw subject at rest in the data-rights tables.** Exports store a keyed hash and hold
   the subject encrypted only until built; erasure requests hold it encrypted only while they
-  can still run, with a hash of it under the app key (`ErasureService::OVER` clears both on
-  executed, cancelled and closed); the audit trail only ever has the erasure pseudonym. No exception message is stored or printed anywhere: `FailureCode::of()` only.
+  can still run, with a hash of it under the app key (`ErasureService::OVER` clears both, and
+  `superseded_by`, on executed and cancelled; a closed one keeps the hash until an erasure of the
+  person is executed, so that they can see it was closed); the audit trail only ever has the erasure pseudonym. No exception message is stored or printed anywhere: `FailureCode::of()` only.
 - **Erasure without `FANCY_COMPLIANCE_ERASURE_KEY` (32+ bytes) records nothing (503).**
 - **Every state change is a conditional update whose affected rows decide who won**, never a
   read followed by a save. An erasure is run only under a claim (`claim`, `claimed_at`);
@@ -117,16 +118,21 @@ append-only consent ledger, and a server gate. Its UI is
 - **A retry that changes nothing is silent**: no audit row and no `ErasureExecuted`. A changed
   status, result or failure code is not.
 - **An erasure runs on what was fixed when it was requested**: the subject, its keys and the
-  registrants expected. A run may add a key name that was absent; it never replaces a stored
-  value, and a resolver that fails is not a failure of the run. A registrant gone since is a
+  registrants expected. A run may add a key name that was absent or empty, and only when every
+  key in both sets still has the same value (a reused id is another person); it never replaces a
+  stored value, and a resolver that fails is not a failure of the run. A registrant gone since is a
   failure. The erasure key must still give the stored pseudonym, or the request is held; one
   with `superseded_by` is held whatever the key.
 - **The export records' registrant runs last**, and an export is made ready only if its row is
   still pending; otherwise its file is deleted.
 - **A short read is not a damaged file.** Only a file read to its full size, or a whole piece
   that does not decrypt, is damaged and deleted; anything else is a 503 that keeps it.
-- **Plaintext temporary files are named `fancy-compliance-export*`**, on Windows too, because
-  `TemporaryFile::sweep()` deletes old ones by that name.
+- **Plaintext temporary files are named `fancy-compliance-export-<32 hex>`**, on Windows too,
+  because `TemporaryFile::sweep()` deletes old ones by exactly that name.
+- **A person's requests are found by pseudonym or by `subject_hash`** (`ofPerson()`), so a lost
+  erasure key hides nothing from them, and a cancel ends every pending one.
+- **`linked_from` = `shared` on a guest row** means accounts shared that browser and one was
+  erased. It names nobody, and it is what keeps the rows out of the other one's export.
 - **A disk call that returns false is a failure** (Laravel's disks do that by default). A file
   that could not be deleted keeps its `path`, so the next run tries again.
 - **`ConsentManager::user()` is the only answer to "who is signed in here".** The host's

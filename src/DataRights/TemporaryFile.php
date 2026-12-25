@@ -75,7 +75,7 @@ final class TemporaryFile
         // The files' own clock, not the app's.
         $before = time() - $minutes * 60;
         foreach ($names === false ? [] : $names as $name) {
-            if (! str_starts_with($name, self::PREFIX)) {
+            if (preg_match('/^'.self::PREFIX.'-[0-9a-f]{32}$/D', $name) !== 1) {
                 continue;
             }
             $path = rtrim($dir, '/\\').DIRECTORY_SEPARATOR.$name;

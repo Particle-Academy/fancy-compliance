@@ -376,6 +376,33 @@ it('leaves the guest decisions of a browser two accounts used, and exports them 
         ->and(array_column($view['registrants'], 'retained', 'key')['fancy-compliance.consents'])->toHaveCount(2);
 });
 
+it('still leaves them out for the one who stays after the other was erased, with no trace of that one', function (string $mode): void {
+    rightsApp(['fancy-compliance.data_rights.erasure.grace_days' => 0, 'fancy-compliance.data_rights.erasure.consents' => $mode]);
+    $ada = makeUser('Ada');
+    $bob = makeUser('Bob');
+    $guest = http('POST', '/fancy-compliance/consent', ['granted' => ['analytics'], 'source' => 'banner']);
+    $token = $guest['cookies'][GUEST_COOKIE]->getValue();
+    foreach ([$ada, $bob] as $user) {
+        makeRequest('POST', '/', [GUEST_COOKIE => $token], $user);
+        consent()->linkGuestToUser(app('request'), $user);
+    }
+    $before = DB::table('fancy_compliance_consents')->where('subject_type', 'guest')->first();
+    $bobs = exportOf($bob)['sections']['fancy-compliance.consents'];
+    expect($bobs)->toHaveKey('not_included');
+
+    postErasure($ada);
+
+    $after = DB::table('fancy_compliance_consents')->where('subject_type', 'guest')->first();
+    expect(exportOf($bob)['sections']['fancy-compliance.consents'])->toBe($bobs)
+        ->and(array_diff_assoc((array) $after, (array) $before))->toBe(['linked_from' => 'shared'])
+        // The browser's own history does not change.
+        ->and(array_column(http('GET', '/fancy-compliance/history', null, [GUEST_COOKIE => $token])['body']['entries'], 'linked'))->toBe([false]);
+
+    // And they are not taken for Bob's when Bob goes.
+    postErasure($bob);
+    expect(DB::table('fancy_compliance_consents')->where('subject_type', 'guest')->count())->toBe(1);
+})->with(['pseudonymise', 'delete']);
+
 it('writes created_at back when it re-keys, for a column that updates itself', function (): void {
     rightsApp(['fancy-compliance.data_rights.erasure.grace_days' => 0]);
     $ada = makeUser();

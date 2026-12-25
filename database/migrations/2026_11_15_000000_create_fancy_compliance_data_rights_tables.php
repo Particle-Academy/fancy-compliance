@@ -52,8 +52,9 @@ return new class extends Migration
             // The pseudonym until executed, cancelled or closed, null after. Unique: one unfinished request per subject.
             $table->string('active_key', 64)->nullable()->unique('fancy_compliance_erasure_requests_active');
             $table->mediumText('subject')->nullable();
-            // Another keyed hash of the subject, under the app key, while unfinished: how a newer request
-            // finds one made under another erasure key.
+            // Another keyed hash of the subject, under the app key: how the person, or a newer request,
+            // finds one made under another erasure key. Null once cancelled or executed; a closed one
+            // keeps it until an erasure of the person is executed.
             $table->string('subject_hash', 64)->nullable();
             // The newer request that replaced this one: it is held, never run.
             $table->string('superseded_by', 32)->nullable();

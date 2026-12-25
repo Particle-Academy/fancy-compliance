@@ -5,6 +5,7 @@ declare(strict_types=1);
 use FancyCompliance\DataRights\ExportWriter;
 use FancyCompliance\DataRights\Registrants\ConsentLedgerRegistrant;
 use FancyCompliance\DataRights\SubjectKeys;
+use FancyCompliance\DataRights\TemporaryFile;
 use FancyCompliance\Facades\DataRights;
 use FancyCompliance\Tests\Support\TestApp;
 use Illuminate\Filesystem\FilesystemAdapter;
@@ -96,9 +97,14 @@ it('expires an export whose stored file is damaged', function (Closure $damage):
 it('deletes what a killed build left in the temp folder, and nothing else', function (): void {
     rightsApp(['fancy-compliance.data_rights.exports.pending_minutes' => 30]);
     $dir = sys_get_temp_dir().'/';
+    $old = 'fancy-compliance-export-'.str_repeat('a', 32);
+    $new = 'fancy-compliance-export-'.str_repeat('b', 32);
     $files = [
+        $old => 31,
+        $new => 29,
         'fancy-compliance-export-old' => 31,
-        'fancy-compliance-export-new' => 29,
+        $old.'.bak' => 31,
+        'fancy-compliance-export-'.str_repeat('g', 32) => 31,
         'fancy-compliance-other-old' => 31,
         'another-export-old' => 31,
     ];
@@ -111,16 +117,30 @@ it('deletes what a killed build left in the temp folder, and nothing else', func
         postExport(makeUser());
         clearstatcache();
         $left = array_values(array_filter(array_keys($files), fn (string $name): bool => is_file($dir.$name)));
-        expect($left)->toBe(['fancy-compliance-export-new', 'fancy-compliance-other-old', 'another-export-old']);
+        expect($left)->toBe(array_values(array_diff(array_keys($files), [$old])));
 
         // The scheduled command does it too, for an app where nobody asks for another export.
-        touch($dir.'fancy-compliance-export-new', time() - 31 * 60);
+        touch($dir.$new, time() - 31 * 60);
         runErasureDue();
         clearstatcache();
-        expect(is_file($dir.'fancy-compliance-export-new'))->toBeFalse();
+        expect(is_file($dir.$new))->toBeFalse();
     } finally {
         array_map(fn (string $name) => @unlink($dir.$name), array_keys($files));
     }
+});
+
+it('never sweeps a temporary file this process still uses, however old it looks', function (): void {
+    $file = new TemporaryFile;
+    $file->write('a person\'s data');
+    // Closed for writing, and still to be read: nothing but the class's own list protects it.
+    $file->close();
+    touch($file->path, time() - 3600);
+    clearstatcache();
+
+    TemporaryFile::sweep(30);
+
+    clearstatcache();
+    expect(is_file($file->path))->toBeTrue();
 });
 
 it('names its temporary files so that they can be found again, readable by nobody else', function (): void {
