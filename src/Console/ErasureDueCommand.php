@@ -58,15 +58,15 @@ final class ErasureDueCommand extends Command
                 $result = $erasure->execute($request->id, force: $request->status !== ErasureRequest::PENDING);
                 $blocked = $result?->status === ErasureRequest::PENDING;
                 $this->line("{$request->id}: ".($result?->status ?? 'missing').($blocked ? ' (blocked by the host; it is asked again next run)' : ''));
-                foreach ($result === null || $result->status === ErasureRequest::CANCELLED ? [] : $erasure->missingRegistrants($result) as $key) {
-                    $this->error("{$request->id}: [{$key}] is not registered any more, so its data was not erased. Register it again and run with --retry.");
+                foreach ($result === null || in_array($result->status, [ErasureRequest::CANCELLED, ErasureRequest::CLOSED], true) ? [] : $erasure->missingRegistrants($result) as $key) {
+                    $this->error("{$request->id}: [{$key}] is not registered any more, so its data was not erased. Register it again and run with --retry, or, if it is gone for good, close the request: php artisan fancy-compliance:erasure-close {$request->id} --reason=\"...\"");
                 }
             }) && $ok;
         }
 
         $unfinished = $erasure->unfinished();
         if ($unfinished !== []) {
-            $this->error(count($unfinished).' erasure request(s) are partially executed or stopped part-way. The failures are in fancy_compliance_erasures; fix them and run with --retry.');
+            $this->error(count($unfinished).' erasure request(s) are partially executed or stopped part-way. The failures are in fancy_compliance_erasures; fix them and run with --retry. One that can never finish is ended with fancy-compliance:erasure-close.');
 
             return self::FAILURE;
         }

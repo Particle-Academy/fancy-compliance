@@ -131,5 +131,7 @@ it('gives no data-rights time column a self-updating default on an old MySQL or 
     $sql = implode("\n", array_column($connection->pretend(fn () => $migration->up()), 'query'));
 
     expect($sql)->toContain('`requested_at` datetime not null')
+        // Encrypted keys grow: TEXT stops at 64 KB, and MySQL outside strict mode cuts what does not fit.
+        ->and(substr_count($sql, '`subject` mediumtext null'))->toBe(2)
         ->and($sql)->not->toMatch('/` timestamp/');
 });

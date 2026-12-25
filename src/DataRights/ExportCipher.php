@@ -48,13 +48,20 @@ final class ExportCipher
      * @param  resource  $in
      *
      * @throws DecryptException when any part of it is not what was written
+     * @throws ExportCutShort when it ends too early: the file was cut, or only this read of it
      */
     public function decrypt(string $exportId, $in): TemporaryFile
     {
         $out = new TemporaryFile;
         $index = 0;
         $last = false;
-        while (($line = fgets($in)) !== false) {
+        $read = 0;
+        while (! $last) {
+            $line = fgets($in);
+            $read += strlen((string) $line);
+            if ($line === false || ! str_ends_with($line, "\n")) {
+                throw new ExportCutShort($read);
+            }
             $chunk = $this->encrypter->decryptString(rtrim($line, "\n"));
             $last = str_starts_with($chunk, $this->header($exportId, $index, true));
             $header = $this->header($exportId, $index, $last);
@@ -63,11 +70,8 @@ final class ExportCipher
             }
             $out->write(substr($chunk, strlen($header)));
             $index++;
-            if ($last) {
-                break;
-            }
         }
-        if (! $last || fgets($in) !== false) {
+        if (fgets($in) !== false) {
             throw new DecryptException('The export file is damaged.');
         }
         $out->close();

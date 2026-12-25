@@ -13,7 +13,8 @@ namespace FancyCompliance\DataRights;
  *   is what lets a re-keyed consent row and the audit trail be matched to a
  *   later request. Rotating the key orphans every earlier pseudonym.
  * - **Exports**: HMAC-SHA256 under a subkey of the app key. Export records are
- *   short-lived, so they follow the app key and need no key of their own.
+ *   short-lived, so they follow the app key and need no key of their own. An
+ *   unfinished erasure request has one too, under another subkey.
  */
 final class Pseudonyms
 {
@@ -27,6 +28,12 @@ final class Pseudonyms
     public static function exportSubject(DataSubject $subject, mixed $appKey): string
     {
         return hash_hmac('sha256', $subject->type.self::SEPARATOR.$subject->id, self::subkey('fancy-compliance.exports', $appKey));
+    }
+
+    /** Finds a subject's unfinished erasure requests whatever erasure key they were made under. Cleared when one ends. */
+    public static function openErasure(DataSubject $subject, mixed $appKey): string
+    {
+        return hash_hmac('sha256', $subject->type.self::SEPARATOR.$subject->id, self::subkey('fancy-compliance.erasures', $appKey));
     }
 
     /**

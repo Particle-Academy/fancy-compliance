@@ -6,7 +6,13 @@ namespace FancyCompliance\Events;
 
 use FancyCompliance\DataRights\DataSubject;
 
-/** An erasure request ran: `$status` is `executed`, or `partially_executed` when a registrant failed (the audit trail has the failure). */
+/**
+ * An erasure request ran and something changed: `$status` is `executed`, or
+ * `partially_executed` when a registrant failed (the audit trail has the
+ * failure). A partly executed request is retried, so this can come several
+ * times for one request, once per change; `executed` comes once, last. Act on
+ * that one, in a queued listener: it is dispatched inside the run.
+ */
 final readonly class ErasureExecuted
 {
     /** @param list<array<string, mixed>> $results the protocol's `registrants`: what was deleted, anonymised and kept, and why */

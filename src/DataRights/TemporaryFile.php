@@ -15,6 +15,8 @@ use RuntimeException;
  */
 final class TemporaryFile
 {
+    private const PREFIX = 'fancy-compliance-export';
+
     public readonly string $path;
 
     /** @var resource|null */
@@ -22,23 +24,26 @@ final class TemporaryFile
 
     private int $bytes = 0;
 
-    /** @var array<string, true> */
+    /** @var array<string, string> path by file name, which is random: a path can be spelled more than one way */
     private static array $open = [];
 
     private static bool $registered = false;
 
     public function __construct()
     {
-        $path = tempnam(sys_get_temp_dir(), 'fancy-compliance-export');
-        if ($path === false) {
+        // tempnam() makes it readable by this user only, but Windows keeps three letters of the
+        // prefix, too few for sweep() to know the file by. So it is renamed.
+        $made = tempnam(sys_get_temp_dir(), self::PREFIX);
+        $path = $made === false ? '' : dirname($made).DIRECTORY_SEPARATOR.self::PREFIX.'-'.Pseudonyms::id();
+        if ($made === false || ! rename($made, $path)) {
             throw new RuntimeException('Could not create a temporary file for the export.');
         }
         $this->path = $path;
-        self::$open[$path] = true;
+        self::$open[basename($path)] = $path;
         if (! self::$registered) {
             self::$registered = true;
             register_shutdown_function(static function (): void {
-                foreach (array_keys(self::$open) as $left) {
+                foreach (self::$open as $left) {
                     @unlink($left);
                 }
             });
@@ -54,7 +59,29 @@ final class TemporaryFile
     {
         $this->close();
         if (@unlink($this->path)) {
-            unset(self::$open[$this->path]);
+            unset(self::$open[basename($this->path)]);
+        }
+    }
+
+    /**
+     * Deletes what builds that were killed left behind: files of this class
+     * older than `$minutes`, never one this process has open. One that cannot
+     * be deleted (another user's, or open on Windows) is left for the next time.
+     */
+    public static function sweep(int $minutes): void
+    {
+        $dir = sys_get_temp_dir();
+        $names = @scandir($dir);
+        // The files' own clock, not the app's.
+        $before = time() - $minutes * 60;
+        foreach ($names === false ? [] : $names as $name) {
+            if (! str_starts_with($name, self::PREFIX)) {
+                continue;
+            }
+            $path = rtrim($dir, '/\\').DIRECTORY_SEPARATOR.$name;
+            if (! isset(self::$open[$name]) && is_file($path) && (int) @filemtime($path) < $before) {
+                @unlink($path);
+            }
         }
     }
 

@@ -47,9 +47,10 @@ append-only consent ledger, and a server gate. Its UI is
   - `ExportService` + `ExportBundle` / `ExportWriter` / `ExportLimitExceeded`; `Jobs\BuildExport`.
     `ExportBundle` writes to a `TemporaryFile`; `ExportCipher` encrypts it a chunk at a time.
     `Http\ExportController`: `{prefix}/exports[/{id}[/download]]`.
-  - `ErasureService` + `ErasurePlan`; `ErasureHeld` (the key is not the request's), `ClaimLost`
+  - `ErasureService` + `ErasurePlan`; `ErasureHeld` (the key is not the request's, or a newer request replaced it), `ErasureNotClosed`, `ClaimLost`
     (another worker took over), `FailureCode` (what may be stored or printed of an exception); `Http\ErasureController`: `{prefix}/erasure[/{id}[/cancel]]`;
-    `Console\ErasureDueCommand` (`fancy-compliance:erasure-due --dry-run --retry`).
+    `Console\ErasureDueCommand` (`fancy-compliance:erasure-due --dry-run --retry`),
+    `Console\ErasureCloseCommand` (`fancy-compliance:erasure-close {id} --reason=`).
   - `Http\DataRightsResponses`: the shared order (404 not configured, 401, 422, 403, 423) and
     error bodies. `DataRightsConfig` reads every setting with defaults; a present but invalid
     value throws (500), never "no limit". `Pseudonyms`: erasure HMAC, export subject hash, ids.
@@ -97,8 +98,8 @@ append-only consent ledger, and a server gate. Its UI is
   checked after the authoriser. Status, download and cancel never ask for it.
 - **No raw subject at rest in the data-rights tables.** Exports store a keyed hash and hold
   the subject encrypted only until built; erasure requests hold it encrypted only while they
-  can still run (cleared on executed and cancelled); the audit trail only ever has the
-  erasure pseudonym. No exception message is stored or printed anywhere: `FailureCode::of()` only.
+  can still run, with a hash of it under the app key (`ErasureService::OVER` clears both on
+  executed, cancelled and closed); the audit trail only ever has the erasure pseudonym. No exception message is stored or printed anywhere: `FailureCode::of()` only.
 - **Erasure without `FANCY_COMPLIANCE_ERASURE_KEY` (32+ bytes) records nothing (503).**
 - **Every state change is a conditional update whose affected rows decide who won**, never a
   read followed by a save. An erasure is run only under a claim (`claim`, `claimed_at`);
@@ -108,12 +109,21 @@ append-only consent ledger, and a server gate. Its UI is
   checks before the insert only give the better answer.
 - **Each registrant erases in one transaction with its saved result and its audit row**; a
   failure leaves the request `partially_executed`, and a resume skips registrants already
-  `done`. Executed and cancelled requests never run again. Cancelling touches no data.
+  `done`. Executed, cancelled and closed requests never run again. Cancelling and closing touch
+  no data. `closed` is never reported as `executed`, and closing decrypts nothing.
+- **A retry that changes nothing is silent**: no audit row and no `ErasureExecuted`. A changed
+  status, result or failure code is not.
 - **An erasure runs on what was fixed when it was requested**: the subject, its keys and the
-  registrants expected. A registrant gone since is a failure. The erasure key must still give
-  the stored pseudonym, or the request is held.
+  registrants expected. A run may add a key name that was absent; it never replaces a stored
+  value, and a resolver that fails is not a failure of the run. A registrant gone since is a
+  failure. The erasure key must still give the stored pseudonym, or the request is held; one
+  with `superseded_by` is held whatever the key.
 - **The export records' registrant runs last**, and an export is made ready only if its row is
   still pending; otherwise its file is deleted.
+- **A short read is not a damaged file.** Only a file read to its full size, or a whole piece
+  that does not decrypt, is damaged and deleted; anything else is a 503 that keeps it.
+- **Plaintext temporary files are named `fancy-compliance-export*`**, on Windows too, because
+  `TemporaryFile::sweep()` deletes old ones by that name.
 - **A disk call that returns false is a failure** (Laravel's disks do that by default). A file
   that could not be deleted keeps its `path`, so the next run tries again.
 - **Only the consent guard names a person**, here as in the login link

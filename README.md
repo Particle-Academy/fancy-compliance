@@ -35,6 +35,9 @@ php artisan vendor:publish --tag=fancy-compliance-lang     # optional, to transl
 The migrations run from the package; there is nothing to publish. An app that published the
 consent migration under 0.1 keeps its copy, and that copy is the one that counts.
 
+SQL Server is not supported: its unique indexes allow only one null, and the tables rely on
+many (one open export and one open erasure per person).
+
 The service provider and the `Consent` facade are auto-discovered.
 
 ## Categories
@@ -321,9 +324,12 @@ DataRights::register(new class implements DataRegistrant {
   returns null for a missing key, and `where('customer_id', null)` means `customer_id IS NULL`:
   every row that belongs to nobody in particular. `require()` throws instead, and that
   registrant is reported as failed.
-- The keys are resolved once, when the person asks, and stored encrypted with the request. A
-  run or a retry weeks later uses the same ones, so it does not matter that the account row
-  they came from is gone by then. Never derive one key from another.
+- The keys are resolved when the person asks, and stored encrypted with the request. A run or
+  a retry weeks later uses the same ones, so it does not matter that the account row they came
+  from is gone by then. Each run asks `resolveFor()` once more and adds only names that were
+  **missing** (you had not written it yet, or added a package that needs another key); a stored
+  value is never replaced, and if your resolver fails the run goes on with what is stored.
+  Never derive one key from another.
 - Never export secrets (key material, token or OTP hashes) or other people's data.
 - `erase()` runs in a transaction on the default connection, together with its saved result, so
   it happens wholly or not at all. Work outside that connection (files, another database, an
@@ -358,6 +364,13 @@ DataRights::register(new class implements DataRegistrant {
   works at PHP's `memory_limit` of 128M even for a registrant that hands over all its rows as
   one array. For more, use `$w->rows()` with a lazy query and raise `max_bytes`; the temporary
   files need about three times the export's size of free disk space.
+- **Those temporary files are not encrypted** and are deleted when the build ends. A build that
+  is killed (`kill -9`, out of memory at the system's level) cannot do that, so the next build,
+  and `fancy-compliance:erasure-due`, delete this package's own files
+  (`fancy-compliance-export*` in PHP's temp folder) once they are older than `pending_minutes`.
+  Run your web server, queue and scheduler as one user, or they cannot delete each other's.
+- A download that the disk cuts short answers `503` and keeps the file and the token; a file
+  that is damaged is deleted and answers `410`.
 - Set `exports.queue.enabled` to build on your queue (`Jobs\BuildExport`, which carries
   only the export id). An export still pending after `pending_minutes` (60) counts as failed
   (`timed_out`) and the person can ask again; set it above the longest your queue may lag.
@@ -375,6 +388,10 @@ DataRights::register(new class implements DataRegistrant {
   erasure answers `503` and records nothing. Keep it stable, and back it up: a request made
   under another key is **held**. It stays pending, is not run, and the command says so and exits
   non-zero, until that key is back.
+- **If the person asks again while a request is held, the old one never runs**, even when its
+  key comes back: the newer request, or cancelling it, is what they last decided. The command
+  names both and exits non-zero until you close the old one (below). Keep the key the newest
+  request was made with.
 - **Schedule the executor, with `--retry`:**
   `Schedule::command('fancy-compliance:erasure-due --retry')->hourly();`
   Each registrant runs in its own transaction, and its result is saved with it. If one fails,
@@ -388,14 +405,23 @@ DataRights::register(new class implements DataRegistrant {
 - **A registrant that was there when the person asked and is not registered any more** (a
   package removed in a deploy) leaves the request `partially_executed`, named by the command
   and in the audit trail. Register it again and the next retry finishes the job.
+- **A request that can never finish** (the erasure key or the app key is lost, a registrant is
+  gone for good, a newer request replaced it) is ended by you, one at a time:
+  `php artisan fancy-compliance:erasure-close <id> --reason="The erasure key was lost."`
+  It needs no key and **erases nothing**. The request becomes `closed`, never `executed`, what
+  its registrants already did stays done, and the person can ask again. The reason is required
+  and kept in the audit trail, so do not name the person in it. A request a worker is running
+  now is refused.
 - **The consent ledger** (`erasure.consents`): by default its rows are kept as evidence of
   consent, re-keyed to the pseudonym (`subject_type` `erased`), along with the guest rows a
   login linked; `delete` removes them instead. Choosing is a legal decision. The export holds
   the same rows. **A browser two accounts signed in from:** its guest decisions cannot be tied
-  to one of them, so they are left as they are, exported to neither, and listed as kept.
+  to one of them, so they are left as they are and exported to neither. The erasure lists them
+  as kept, and the export counts them under `not_included`, both with the reason.
 - `fancy_compliance_erasures` is the audit trail: append-only, one row per step (requested,
-  cancelled, executing, each registrant with its version and counts or its failure,
-  executed), naming the person only by pseudonym. A failure is recorded as the exception's
+  cancelled, executing, each registrant with its version and counts or its failure, executed or
+  partially executed, closed with its reason), naming the person only by pseudonym. A retry that
+  changes nothing adds no row. A failure is recorded as the exception's
   class and SQLSTATE, never its message, which can hold the person's data; the full exception
   goes to your error reporter. `fancy_compliance_erasure_requests` holds
   each request's state; the subject is stored encrypted there only while the request can
@@ -408,10 +434,14 @@ DataRights::register(new class implements DataRegistrant {
   the account during the grace period, if you want to (the package does not assume it).
 - Limits: one unfinished request per person (`partially_executed` counts), `erasure.per_day`
   (3), `erasure.reason_max_length` (500 characters).
-- Events: `ErasureRequested`, `ErasureCancelled`, `ErasureExecuted`.
+- Events: `ErasureRequested`, `ErasureCancelled`, `ErasureExecuted`. **`ErasureExecuted` can
+  come more than once for one request:** after the first run, and after each retry that changed
+  the status or a result. Act on `$event->status === 'executed'`, which comes once, and make the
+  listener queued (`ShouldQueue`): it is called inside the run, so a slow or failing one would
+  hold up or stop the requests after it.
 - **If your own registrant deletes the account, the person cannot sign in to read what was
   kept.** `ErasureExecuted` carries the subject, the status and `results` (what each registrant
-  deleted, anonymised and kept, and why): send it to them from a listener. If you need their
+  deleted, anonymised and kept, and why): send it to them from a queued listener, on `executed`. If you need their
   address for that, note it before the account goes, and drop it once sent.
 
 ### Re-authentication

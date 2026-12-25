@@ -155,7 +155,8 @@ return [
         | per subject over 24 hours; one export may be pending at a time, and one
         | pending longer than `pending_minutes` counts as failed (a build that ran
         | out of memory cannot say so). Raise it if your queue can fall further
-        | behind. `max_bytes` works at a memory_limit of 128M; raise both together
+        | behind. Plaintext temporary files a killed build left are deleted
+        | after the same time. `max_bytes` works at a memory_limit of 128M; raise both together
         | unless every registrant writes its rows lazily (`$writer->rows()`).
         | `list_limit` is how many exports a person is shown.
         | `record_days` keeps the request records (no data in them) for the
@@ -189,7 +190,8 @@ return [
         | and resume any that stopped part-way. One that has made no progress for
         | `stale_minutes` counts as stopped: keep it above the longest time any one
         | registrant takes. `reason_max_length` caps the reasons shown to the
-        | person, in characters.
+        | person, and the one given to `fancy-compliance:erasure-close`, in
+        | characters.
         |
         | `key` is REQUIRED: the erasure pseudonym is an HMAC of the subject
         | with it, so the audit trail and re-keyed rows never name the person.

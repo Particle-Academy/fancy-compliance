@@ -48,11 +48,6 @@ function flakyDisk(): object
     return $disk;
 }
 
-function exportOf(FancyCompliance\Tests\Support\User $user): array
-{
-    return json_decode(rawHttp('GET', downloadPath(postExport($user)['body']['export']), $user)['content'], true, flags: JSON_THROW_ON_ERROR);
-}
-
 // Erasures.
 
 it('refuses an export while the person is being erased, and while that is unfinished', function (): void {

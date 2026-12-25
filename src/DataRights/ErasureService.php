@@ -22,25 +22,34 @@ use Throwable;
 
 /**
  * Staged deletion: `pending` (the grace period) -> `cancelled`, or
- * `executing` -> `executed` | `partially_executed`.
+ * `executing` -> `executed` | `partially_executed`. An operator can end one
+ * that cannot finish: `closed`, which is not `executed`.
  *
  * - The subject, its keys and the registrants expected to answer are fixed when
  *   the request is made. The first two are held encrypted on the request only
- *   while it may still run, and cleared once it is executed or cancelled.
+ *   while it may still run, and cleared once it is executed, cancelled or
+ *   closed. Each run asks the host again for keys that were missing, and only
+ *   for those: a stored value is never replaced.
  *   Everywhere else, and in the append-only audit trail, the subject is its
  *   HMAC pseudonym.
- * - One unfinished request per subject, enforced by a unique column.
+ * - One unfinished request per subject, enforced by a unique column. When the
+ *   erasure key changed and the person asked again, the older request is held
+ *   for good (`superseded_by`): the newer one is what they last decided.
  * - Every state change is a conditional update, so of a cancel and an
  *   execution, or of two workers, exactly one wins. A worker holds a claim, and
  *   a claim with no progress for `erasure.stale_minutes` can be taken over.
  * - Each registrant runs in its own transaction, together with its saved result
  *   and its audit row. A failure rolls that one back, is recorded, and leaves
  *   the request `partially_executed`; the others still run. Running the request
- *   again skips the registrants already done.
- * - An executed or cancelled request never runs again.
+ *   again skips the registrants already done, and adds to the audit trail and
+ *   dispatches `ErasureExecuted` only when something changed.
+ * - An executed, cancelled or closed request never runs again.
  */
 final class ErasureService
 {
+    /** What a request forgets when it is over: who it was for. Its pseudonym stays. */
+    private const OVER = ['subject' => null, 'subject_hash' => null, 'active_key' => null];
+
     public function __construct(
         private readonly Container $app,
         private readonly DataRightsManager $rights,
@@ -70,14 +79,16 @@ final class ErasureService
 
         try {
             $request = $this->db()->transaction(function () use ($target, $keys, $pseudonym, $now, $grace): ErasureRequest {
+                $id = Pseudonyms::id();
+                $hashes = $this->openHashes($target);
+                // Unfinished, and not found above: made under an erasure key that is not the one set now.
+                ErasureRequest::query()->whereIn('subject_hash', $hashes)->update(['superseded_by' => $id]);
                 $request = ErasureRequest::query()->create([
-                    'id' => Pseudonyms::id(),
+                    'id' => $id,
                     'pseudonym' => $pseudonym,
                     'active_key' => $pseudonym,
-                    'subject' => $this->encrypter()->encryptString(json_encode(
-                        ['type' => $target->type, 'id' => $target->id, 'keys' => $keys->all()],
-                        JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION,
-                    )),
+                    'subject' => $this->seal($target, $keys),
+                    'subject_hash' => $hashes[0],
                     'registrants' => $this->registeredKeys(),
                     'status' => ErasureRequest::PENDING,
                     'results' => [],
@@ -110,8 +121,7 @@ final class ErasureService
             $won = $this->row($request->id)->where('status', ErasureRequest::PENDING)->update([
                 'status' => ErasureRequest::CANCELLED,
                 'cancelled_at' => Carbon::now(),
-                'subject' => null,
-                'active_key' => null,
+                ...self::OVER,
             ]) === 1;
             if ($won) {
                 $this->audit($request, 'cancelled');
@@ -124,6 +134,48 @@ final class ErasureService
             throw new DataRightsRefused('not_cancellable', 409, ['erasure' => $this->view($request)]);
         }
         $this->events->dispatch(new ErasureCancelled($target, $request->id, $request->pseudonym));
+
+        return $request;
+    }
+
+    /**
+     * Ends a request that cannot finish: its erasure key or the app key is
+     * lost, a registrant is gone for good, or a newer request replaced it.
+     * Nothing is decrypted and no key is needed. What its registrants already
+     * did stays done, and the rest is NOT erased. One that is running now is
+     * left alone.
+     *
+     * @param  string  $reason kept in the audit trail: say why, and do not name the person
+     *
+     * @throws ErasureNotClosed
+     */
+    public function close(string $id, string $reason): ErasureRequest
+    {
+        $reason = trim($reason);
+        $max = $this->rights->config()->reasonMaxLength();
+        if ($reason === '' || mb_strlen($reason) > $max) {
+            throw new ErasureNotClosed("Give a --reason of 1 to {$max} characters. It is kept in the audit trail, so do not name the person in it.");
+        }
+        $request = Pseudonyms::isId($id) ? ErasureRequest::query()->find($id) : null;
+        if ($request === null) {
+            throw new ErasureNotClosed('There is no erasure request with that id.');
+        }
+        $closed = $this->db()->transaction(function () use ($request, $reason): bool {
+            $won = $this->row($request->id)
+                ->where(fn (Builder $q) => $q->where('status', ErasureRequest::PENDING)->orWhere(fn (Builder $r) => $this->whereResumable($r)))
+                ->update(['status' => ErasureRequest::CLOSED, 'closed_at' => Carbon::now(), 'claim' => null, ...self::OVER]) === 1;
+            if ($won) {
+                $this->audit($request, 'closed', reason: $reason);
+            }
+
+            return $won;
+        });
+        $request->refresh();
+        if (! $closed) {
+            throw new ErasureNotClosed($request->status === ErasureRequest::EXECUTING
+                ? 'A worker is running this request now. Try again when it has stopped.'
+                : "This request is already {$request->status}.");
+        }
 
         return $request;
     }
@@ -149,16 +201,16 @@ final class ErasureService
 
     /**
      * Runs a request whose grace period has ended (or any runnable one, with
-     * `$force`). Pending-but-not-due, cancelled and executed requests are
-     * returned untouched, and so are one the host blocks and one another
+     * `$force`). Pending-but-not-due, cancelled, executed and closed requests
+     * are returned untouched, and so are one the host blocks and one another
      * worker is running. Null for an unknown id.
      *
-     * @throws ErasureHeld when the erasure key is missing or has changed since the request was made
+     * @throws ErasureHeld when the erasure key is missing or has changed since the request was made, or the person made a newer request
      */
     public function execute(string $id, bool $force = false): ?ErasureRequest
     {
         $request = ErasureRequest::query()->find($id);
-        if ($request === null || in_array($request->status, [ErasureRequest::CANCELLED, ErasureRequest::EXECUTED], true)) {
+        if ($request === null || in_array($request->status, [ErasureRequest::CANCELLED, ErasureRequest::EXECUTED, ErasureRequest::CLOSED], true)) {
             return $request;
         }
         if ($request->status === ErasureRequest::PENDING && ! $force && $request->due_at->greaterThan(Carbon::now())) {
@@ -167,6 +219,7 @@ final class ErasureService
         if ($request->subject === null) {
             return $request;
         }
+        $this->assertNotSuperseded($request);
         $keys = $this->keysOf($request);
         $subject = $keys->subject() ?? throw new ErasureHeld('The request names no subject.');
         $this->assertSameKey($request, $subject);
@@ -174,10 +227,13 @@ final class ErasureService
             return $request;
         }
 
-        $claim = $this->claim($request);
+        [$keys, $sealed] = $this->withMissingKeys($keys, $subject);
+        $was = $request->status;
+        $claim = $this->claim($request, $sealed);
         if ($claim === null) {
             return $request->refresh();
         }
+        $before = self::outcome($this->results($request));
 
         try {
             foreach ($this->runOrder() as $registrant) {
@@ -186,11 +242,13 @@ final class ErasureService
                 }
             }
             $this->failMissing($request, $claim);
-            $status = $this->finish($request, $claim);
+            [$status, $changed] = $this->finish($request, $claim, $was, $before);
         } catch (ClaimLost) {
             return $request->refresh();
         }
-        $this->events->dispatch(new ErasureExecuted($subject, $request->id, $request->pseudonym, $status, $this->registrantViews($request)));
+        if ($changed) {
+            $this->events->dispatch(new ErasureExecuted($subject, $request->id, $request->pseudonym, $status, $this->registrantViews($request)));
+        }
 
         return $request;
     }
@@ -231,7 +289,9 @@ final class ErasureService
         if ($request->subject === null) {
             return [];
         }
+        $this->assertNotSuperseded($request);
         $keys = $this->keysOf($request);
+        [$keys] = $this->withMissingKeys($keys, $keys->subject());
         $out = [];
         foreach ($this->rights->registrants() as $registrant) {
             $out[$registrant->key()] = $registrant->holds($keys);
@@ -266,6 +326,7 @@ final class ErasureService
             'dueAt' => self::iso($request->due_at),
             'cancelledAt' => self::iso($request->cancelled_at),
             'executedAt' => in_array($request->status, [ErasureRequest::EXECUTED, ErasureRequest::PARTIALLY_EXECUTED], true) ? self::iso($request->executed_at) : null,
+            'closedAt' => self::iso($request->closed_at),
             'registrants' => $this->registrantViews($request),
         ];
     }
@@ -292,6 +353,14 @@ final class ErasureService
         }
     }
 
+    /** Their last decision is the newer request, even when they cancelled that one. */
+    private function assertNotSuperseded(ErasureRequest $request): void
+    {
+        if ($request->superseded_by !== null) {
+            throw new ErasureHeld("The person made a newer request, {$request->superseded_by}, while this one could not run. Close this one: php artisan fancy-compliance:erasure-close {$request->id} --reason=\"...\"");
+        }
+    }
+
     private function assertSameKey(ErasureRequest $request, DataSubject $subject): void
     {
         $key = $this->rights->config()->erasureKey();
@@ -303,15 +372,20 @@ final class ErasureService
         }
     }
 
-    /** Takes the request for this worker, or returns null when a cancel or another worker got there first. */
-    private function claim(ErasureRequest $request): ?string
+    /**
+     * Takes the request for this worker, or returns null when a cancel, a newer request or another worker got there first.
+     *
+     * @param  string|null  $sealed  the subject with keys that were missing, to store with it
+     */
+    private function claim(ErasureRequest $request, ?string $sealed): ?string
     {
         $claim = Pseudonyms::id();
-        $won = $this->db()->transaction(function () use ($request, $claim): bool {
-            $won = $this->row($request->id)
+        $won = $this->db()->transaction(function () use ($request, $claim, $sealed): bool {
+            $won = $this->row($request->id)->whereNull('superseded_by')
                 ->where(fn (Builder $q) => $q->where('status', ErasureRequest::PENDING)->orWhere(fn (Builder $r) => $this->whereResumable($r)))
-                ->update(['status' => ErasureRequest::EXECUTING, 'claim' => $claim, 'claimed_at' => Carbon::now()]) === 1;
-            if ($won) {
+                ->update(['status' => ErasureRequest::EXECUTING, 'claim' => $claim, 'claimed_at' => Carbon::now(), ...($sealed === null ? [] : ['subject' => $sealed])]) === 1;
+            // Once: a retry that gets nowhere leaves no row, or an hourly one would fill the trail.
+            if ($won && $request->status === ErasureRequest::PENDING) {
                 $this->audit($request, 'executing');
             }
 
@@ -366,30 +440,53 @@ final class ErasureService
     private function recordFailure(ErasureRequest $request, string $claim, string $key, ?string $version, string $error): void
     {
         $this->underClaim($request, $claim, function () use ($request, $key, $version, $error): array {
-            $this->audit($request, 'registrant_failed', $key, $version, null, $error);
+            $last = $this->results($request)[$key] ?? null;
+            if (($last['status'] ?? null) !== 'failed' || ($last['error'] ?? null) !== $error) {
+                $this->audit($request, 'registrant_failed', $key, $version, null, $error);
+            }
 
-            return [$key => ['status' => 'failed', 'version' => $version, 'deleted' => [], 'anonymised' => [], 'retained' => []]];
+            return [$key => ['status' => 'failed', 'version' => $version, 'error' => $error, 'deleted' => [], 'anonymised' => [], 'retained' => []]];
         });
     }
 
-    private function finish(ErasureRequest $request, string $claim): string
+    /**
+     * @param  string  $was  the status before this run
+     * @param  array<string, array<string, mixed>>  $before  the outcome before this run
+     * @return array{0: string, 1: bool} the status, and whether this run changed it or any result
+     */
+    private function finish(ErasureRequest $request, string $claim, string $was, array $before): array
     {
         $results = $this->results($request);
         $expected = array_unique([...($request->registrants ?? []), ...$this->registeredKeys()]);
         $complete = array_filter($expected, static fn (string $key): bool => ($results[$key]['status'] ?? null) !== 'done') === [];
         $status = $complete ? ErasureRequest::EXECUTED : ErasureRequest::PARTIALLY_EXECUTED;
-        $this->underClaim($request, $claim, function () use ($request, $status): array {
-            $this->audit($request, $status);
+        // Loosely: the same keys and values. The order the database returns JSON keys in is its own.
+        $changed = $status !== $was || self::outcome($results) != $before;
+        $this->underClaim($request, $claim, function () use ($request, $status, $changed): array {
+            if ($changed) {
+                $this->audit($request, $status);
+            }
 
             return [];
         }, [
             'status' => $status,
             'executed_at' => Carbon::now(),
             'claim' => null,
-            ...($complete ? ['subject' => null, 'active_key' => null] : []),
+            ...($complete ? self::OVER : []),
         ]);
 
-        return $status;
+        return [$status, $changed];
+    }
+
+    /**
+     * What each registrant came to. Not the version: a new release that fails the same way changed nothing.
+     *
+     * @param  array<string, array<string, mixed>>  $results
+     * @return array<string, array<string, mixed>>
+     */
+    private static function outcome(array $results): array
+    {
+        return array_map(static fn (array $result): array => array_diff_key($result, ['version' => true]), $results);
     }
 
     /**
@@ -448,7 +545,7 @@ final class ErasureService
         $results = $this->results($request);
         $views = [];
         // What the request was made with; a finished one lists only what ran for it.
-        $live = $request->status === ErasureRequest::EXECUTED ? [] : $this->registeredKeys();
+        $live = in_array($request->status, [ErasureRequest::EXECUTED, ErasureRequest::CLOSED], true) ? [] : $this->registeredKeys();
         foreach (array_values(array_unique([...$live, ...($request->registrants ?? []), ...array_keys($results)])) as $key) {
             $result = $results[$key] ?? null;
             $views[] = [
@@ -464,7 +561,7 @@ final class ErasureService
     }
 
     /** @param array<string, mixed>|null $counts */
-    private function audit(ErasureRequest $request, string $event, ?string $registrant = null, ?string $version = null, ?array $counts = null, ?string $error = null): void
+    private function audit(ErasureRequest $request, string $event, ?string $registrant = null, ?string $version = null, ?array $counts = null, ?string $error = null, ?string $reason = null): void
     {
         ErasureRecord::query()->create([
             'request_id' => $request->id,
@@ -474,6 +571,7 @@ final class ErasureService
             'registrant_version' => $version,
             'counts' => $counts,
             'error' => $error,
+            'reason' => $reason,
         ]);
     }
 
@@ -483,6 +581,53 @@ final class ErasureService
         $data = json_decode($this->encrypter()->decryptString((string) $request->subject), true, flags: JSON_THROW_ON_ERROR);
 
         return SubjectKeys::of((array) $data['keys'])->forSubject(DataSubject::of((string) $data['type'], (string) $data['id']));
+    }
+
+    /**
+     * The stored keys plus any the host names now and did not then: a resolver
+     * added or fixed since, or a package installed during the grace period. A
+     * stored value always wins, and a host that cannot answer (the account is
+     * often gone by now) changes nothing.
+     *
+     * @return array{0: SubjectKeys, 1: string|null} the keys, and what to store when there are more
+     */
+    private function withMissingKeys(SubjectKeys $stored, DataSubject $subject): array
+    {
+        try {
+            $more = array_diff_key($this->rights->keysFor($subject)->all(), $stored->all());
+            if ($more === []) {
+                return [$stored, null];
+            }
+            $keys = SubjectKeys::of([...$stored->all(), ...$more])->forSubject($subject);
+
+            return [$keys, $this->seal($subject, $keys)];
+        } catch (Throwable $e) {
+            Reporter::report($this->app, $e);
+
+            return [$stored, null];
+        }
+    }
+
+    private function seal(DataSubject $subject, SubjectKeys $keys): string
+    {
+        return $this->encrypter()->encryptString(json_encode(
+            ['type' => $subject->type, 'id' => $subject->id, 'keys' => $keys->all()],
+            JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION,
+        ));
+    }
+
+    /** @return non-empty-list<string> under the app key, then under each earlier one the host still lists */
+    private function openHashes(DataSubject $subject): array
+    {
+        $config = $this->app->make('config');
+        $hashes = [Pseudonyms::openErasure($subject, $config->get('app.key'))];
+        foreach ((array) $config->get('app.previous_keys', []) as $key) {
+            if (is_string($key) && $key !== '') {
+                $hashes[] = Pseudonyms::openErasure($subject, $key);
+            }
+        }
+
+        return $hashes;
     }
 
     /** @return Builder<ErasureRequest> */

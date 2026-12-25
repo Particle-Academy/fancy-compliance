@@ -38,7 +38,7 @@ compliance with any law. Have it reviewed by a lawyer before relying on it.
 | 409 | `erasure_blocked` | The host blocked the request. `reason` (host text, may be null) is included. |
 | 409 | `not_cancellable` | The erasure is no longer pending. `erasure` is included. |
 | 410 | `expired` | The export is past its time to live, or its file is missing or damaged. |
-| 503 | `storage_unavailable` | The disk did not answer. The export and its token are unchanged; try again. |
+| 503 | `storage_unavailable` | The disk did not answer, or did not give the whole file. The export and its token are unchanged; try again. |
 | 503 | `erasure_not_configured` | No erasure key is set (`FANCY_COMPLIANCE_ERASURE_KEY`). Nothing is recorded. |
 
 ## Export
@@ -131,6 +131,11 @@ per section, and attached files under `<registrant>/files/<name>`. The manifest:
 }
 ```
 
+A registrant that leaves something out because it cannot say whose it is adds a section
+`not_included`: `[{"table": "fancy_compliance_consents", "rows": 2, "reason": "..."}]`, in the
+words the erasure uses for keeping the same rows. The consent ledger does this for decisions
+made while signed out in a browser two accounts have used.
+
 Not exported, by any registrant: secrets (key material, OTP hashes, session or
 download tokens, guest cookie hashes) and other people's personal data.
 
@@ -146,7 +151,7 @@ request when there is one, otherwise the latest.
 Needs a recent re-authentication when the host requires one.
 `202 {"erasure": ErasureView}`. With a grace period of 0 the request executes at
 once and the view is already `executed` (or `partially_executed`). A subject has at
-most one unfinished request; after `executed` or `cancelled` a new one is accepted.
+most one unfinished request; after `executed`, `cancelled` or `closed` a new one is accepted.
 
 ### `GET {prefix}/erasure/{id}`
 
@@ -163,11 +168,12 @@ nothing was deleted, `409 not_cancellable` means the execution had started.
 ```json
 {
   "id": "4b7d9e1f3a5c7b9d1e3f5a7c9b1d3e5f",
-  "status": "pending" | "cancelled" | "executing" | "executed" | "partially_executed",
+  "status": "pending" | "cancelled" | "executing" | "executed" | "partially_executed" | "closed",
   "requestedAt": "2026-11-15T09:30:00Z",
   "dueAt": "2026-12-15T09:30:00Z",
   "cancelledAt": null,
   "executedAt": null,
+  "closedAt": null,
   "registrants": [
     {
       "key": "fancy-compliance.consents",
@@ -191,5 +197,10 @@ audit trail, not in this view.
 - `executing` cannot be cancelled. `partially_executed` means at least one registrant
   failed, or was removed by the host since the request; what is `done` stays done and
   the host retries the rest.
+- `executedAt` is when it was last run, for `executed` and `partially_executed`. Only
+  `executed` is finished: do not show the date as a completion for the other.
+- `closed` means the host ended a request that could not finish. It is not `executed`: a
+  registrant that is not `done` erased nothing, and `executedAt` is null. The person can ask
+  again. The host's reason is in its audit trail, not in this view.
 - A host whose own registrant deletes the account cannot show this view to the person
   afterwards. It has to tell them another way.

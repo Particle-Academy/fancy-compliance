@@ -30,7 +30,7 @@ return new class extends Migration
             $table->string('subject_hash', 64);
             // The subject hash while pending, null after. Unique: one pending export per subject.
             $table->string('active_key', 64)->nullable()->unique('fancy_compliance_exports_active');
-            $table->text('subject')->nullable();
+            $table->mediumText('subject')->nullable();
             $table->string('format', 8);
             $table->string('status', 16);
             $table->string('path')->nullable();
@@ -49,9 +49,14 @@ return new class extends Migration
         Schema::create('fancy_compliance_erasure_requests', function (Blueprint $table): void {
             $table->string('id', 32)->primary();
             $table->string('pseudonym', 64);
-            // The pseudonym until executed or cancelled, null after. Unique: one unfinished request per subject.
+            // The pseudonym until executed, cancelled or closed, null after. Unique: one unfinished request per subject.
             $table->string('active_key', 64)->nullable()->unique('fancy_compliance_erasure_requests_active');
-            $table->text('subject')->nullable();
+            $table->mediumText('subject')->nullable();
+            // Another keyed hash of the subject, under the app key, while unfinished: how a newer request
+            // finds one made under another erasure key.
+            $table->string('subject_hash', 64)->nullable();
+            // The newer request that replaced this one: it is held, never run.
+            $table->string('superseded_by', 32)->nullable();
             $table->json('registrants');
             $table->string('status', 24);
             $table->json('results');
@@ -61,9 +66,11 @@ return new class extends Migration
             $table->dateTime('due_at');
             $table->dateTime('cancelled_at')->nullable();
             $table->dateTime('executed_at')->nullable();
+            $table->dateTime('closed_at')->nullable();
 
             $table->index(['pseudonym', 'requested_at'], 'fancy_compliance_erasure_requests_subject');
             $table->index(['status', 'due_at'], 'fancy_compliance_erasure_requests_due');
+            $table->index('subject_hash', 'fancy_compliance_erasure_requests_open');
         });
 
         Schema::create('fancy_compliance_erasures', function (Blueprint $table): void {
@@ -75,6 +82,8 @@ return new class extends Migration
             $table->string('registrant_version', 64)->nullable();
             $table->json('counts')->nullable();
             $table->text('error')->nullable();
+            // Why an operator closed the request.
+            $table->text('reason')->nullable();
             $table->dateTime('created_at');
 
             $table->index('request_id', 'fancy_compliance_erasures_request');

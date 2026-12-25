@@ -249,3 +249,20 @@ function downloadPath(array $view): string
 
     return $view['download']['url'];
 }
+
+/** The recorded failure of each registrant. @return array<string, string> */
+function auditErrors(): array
+{
+    return DB::table('fancy_compliance_erasures')->where('event', 'registrant_failed')->pluck('error', 'registrant')->all();
+}
+
+function rekeyedRows(): int
+{
+    return DB::table('fancy_compliance_consents')->where('subject_type', 'erased')->count();
+}
+
+/** A new export, downloaded and read. @return array<string, mixed> */
+function exportOf(User $user): array
+{
+    return json_decode(rawHttp('GET', downloadPath(postExport($user)['body']['export']), $user)['content'], true, flags: JSON_THROW_ON_ERROR);
+}

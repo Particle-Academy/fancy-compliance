@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace FancyCompliance;
 
+use FancyCompliance\Console\ErasureCloseCommand;
 use FancyCompliance\Console\ErasureDueCommand;
 use FancyCompliance\Console\PruneCommand;
 use FancyCompliance\Console\RetentionCommand;
@@ -68,7 +69,7 @@ final class ComplianceServiceProvider extends ServiceProvider
         $this->publishes([__DIR__.'/../config/fancy-compliance.php' => $this->app->configPath('fancy-compliance.php')], 'fancy-compliance-config');
         $this->publishes([__DIR__.'/../lang' => $this->app->langPath('vendor/fancy-compliance')], 'fancy-compliance-lang');
 
-        $this->commands([PruneCommand::class, RetentionCommand::class, ErasureDueCommand::class]);
+        $this->commands([PruneCommand::class, RetentionCommand::class, ErasureDueCommand::class, ErasureCloseCommand::class]);
 
         $config = $this->app->make('config');
         $router = $this->app->make('router');

@@ -24,7 +24,8 @@ use Illuminate\Database\Query\Builder;
  * such account says so with an empty list, `'user' => []`.
  *
  * - **Export:** every row, newest first, in the history entry shape: no
- *   subject key and no guest hash.
+ *   subject key and no guest hash. `not_included` counts the guest rows of a
+ *   shared browser, with the reason the erasure gives for keeping them.
  * - **Erasure** (`data_rights.erasure.consents`): by default the rows are
  *   KEPT as evidence of consent and re-keyed to the erasure pseudonym
  *   (`subject_type` `erased`); the guest hashes that linked them are replaced
@@ -63,7 +64,7 @@ final class ConsentLedgerRegistrant implements DataRegistrant
 
             return;
         }
-        $guests = $this->linkedGuests($user)['own'];
+        ['own' => $guests, 'shared' => $shared] = $this->linkedGuests($user);
         $rows = ConsentRecord::query()
             ->where(fn ($both) => $both
                 ->where(fn ($q) => $q->where('subject_type', Subject::USER)->where('subject_id', $user))
@@ -74,6 +75,10 @@ final class ConsentLedgerRegistrant implements DataRegistrant
                 yield ConsentHistoryEntry::fromRecord($row)->toArray();
             }
         })());
+        $left = $this->guestRows($shared)->count();
+        if ($left > 0) {
+            $writer->json('not_included', [['table' => $this->table(), 'rows' => $left, 'reason' => self::SHARED_REASON]]);
+        }
     }
 
     public function erase(SubjectKeys $keys, ErasurePlan $plan): void

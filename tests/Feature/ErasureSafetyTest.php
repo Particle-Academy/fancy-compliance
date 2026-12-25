@@ -20,16 +20,6 @@ use Illuminate\Support\Facades\Schema;
  * account, key, deploy or mind, and a failure that must not leak.
  */
 
-function auditErrors(): array
-{
-    return DB::table('fancy_compliance_erasures')->where('event', 'registrant_failed')->pluck('error', 'registrant')->all();
-}
-
-function rekeyedRows(): int
-{
-    return DB::table('fancy_compliance_consents')->where('subject_type', 'erased')->count();
-}
-
 // Keys.
 
 it('retries with the keys it had when the person asked, though the account is gone by then', function (): void {

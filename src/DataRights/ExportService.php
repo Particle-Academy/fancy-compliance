@@ -103,6 +103,7 @@ final class ExportService
             return;
         }
         $config = $this->rights->config();
+        TemporaryFile::sweep($config->exportPendingMinutes());
         $subject = $this->subjectOf($export);
         if ($this->app->make(ErasureService::class)->running($subject)) {
             // The erasure may already have been past the export records, so this one is removed here.
@@ -294,8 +295,8 @@ final class ExportService
     }
 
     /**
-     * Deletes files past their TTL and fails exports that stayed pending too
-     * long. Returns how many files went (or would, on a dry run).
+     * Deletes files past their TTL and what killed builds left in the temp
+     * folder, and fails exports that stayed pending too long. Returns how many files went (or would, on a dry run).
      *
      * @throws RuntimeException after trying them all, when a file could not be deleted
      */
@@ -305,6 +306,7 @@ final class ExportService
         if ($dryRun) {
             return $due->count();
         }
+        TemporaryFile::sweep($this->rights->config()->exportPendingMinutes());
         $this->stale()->get()->each($this->failIfStale(...));
         $deleted = 0;
         $stuck = 0;
@@ -516,7 +518,7 @@ final class ExportService
         }
     }
 
-    /** @throws DataRightsRefused when the file is missing or cannot be read back: 410, and the export is expired */
+    /** @throws DataRightsRefused 410, and the export is expired, when the file is missing or damaged; 503 when the disk did not give all of it */
     private function open(DataExport $export): TemporaryFile
     {
         $in = null;
@@ -529,7 +531,8 @@ final class ExportService
             return $this->cipher()->decrypt($export->id, $in);
         } catch (Throwable $e) {
             Reporter::report($this->app, $e);
-            if ($e instanceof DecryptException || ! $this->fileExists((string) $export->path)) {
+            $damaged = $e instanceof DecryptException || ($e instanceof ExportCutShort && $this->storedBytes((string) $export->path) === $e->read);
+            if ($damaged || ! $this->fileExists((string) $export->path)) {
                 $this->expire($export);
                 throw new DataRightsRefused('expired', 410);
             }
@@ -539,6 +542,18 @@ final class ExportService
             if (is_resource($in)) {
                 fclose($in);
             }
+        }
+    }
+
+    /** Null when the disk does not say. */
+    private function storedBytes(string $path): ?int
+    {
+        try {
+            return (int) $this->disk()->size($path);
+        } catch (Throwable $e) {
+            Reporter::report($this->app, $e);
+
+            return null;
         }
     }
 

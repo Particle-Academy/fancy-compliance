@@ -17,11 +17,20 @@ compliance with any law. Have it reviewed by a lawyer before relying on it.
 **Upgrading from 0.1.x.** Your consent rows and your code keep working, and nothing new is
 served until you register a subject resolver. What to do:
 
-1. Run `php artisan migrate`. It adds three tables and does not touch the consent ledger.
+1. Run `php artisan migrate`. It adds three tables and does not touch the consent ledger. SQL
+   Server is not supported for them: its unique indexes allow only one null.
 2. If you published the consent migration and `migrate` has been failing since with "table
    already exists", delete your copy: the package's own had already made the table. Any other
-   copy can stay; it is used in place of the package's.
-3. If people sign in on more than one guard, set `fancy-compliance.guard`.
+   copy can stay; it is used in place of the package's. **A copy is known by its file name**
+   after the date, in `database/migrations`. One you renamed completely, or moved (to
+   `database/migrations/tenant`, say), is not seen, and the package's own migration then runs
+   as well: "table already exists" where your copy ran first, or the tables made in the central
+   database. Rename the copy back to `..._create_fancy_compliance_consents_table.php`, or delete
+   it. In a multi-tenant app, delete it and add the package's folder,
+   `vendor/particle-academy/fancy-compliance/database/migrations`, to the paths your tenancy
+   package migrates each tenant from.
+3. If people sign in on more than one guard, set `fancy-compliance.guard`, and
+   `fancy-compliance.login_guards` if a sign-in on another one is the same person.
 4. To turn exports and erasures on, in this order: register `DataRights::subjects()`, and
    `resolveFor()` if your consent rows are not under the same id; register a registrant for
    every table of yours that holds personal data; set `FANCY_COMPLIANCE_ERASURE_KEY` and back
@@ -66,7 +75,8 @@ served until you register a subject resolver. What to do:
   `fancy-compliance:retention`, or when the person next reads their exports; schedule one of
   the two.** One pending export per subject, `exports.per_day` (3), `max_bytes` (20 MB, which
   works at a `memory_limit` of 128M), `max_files`, `list_limit` (10); optional queue
-  (`Jobs\BuildExport`). One pending longer than `pending_minutes` (60) counts as failed. No
+  (`Jobs\BuildExport`). One pending longer than `pending_minutes` (60) counts as failed, and
+  plaintext temporary files a killed build left are deleted after the same time. No
   export is made while the person is being erased. Events `ExportRequested`, `ExportReady`,
   `ExportFailed`, `ExportDownloaded`.
 - **Staged deletion** (phase 4). `GET|POST {prefix}/erasure`, `GET {prefix}/erasure/{id}`,
@@ -76,9 +86,16 @@ served until you register a subject resolver. What to do:
   longer registered, leaves the request `partially_executed`. **Schedule
   `fancy-compliance:erasure-due --retry`**, which runs the due ones and resumes those. One
   unfinished request per subject; a request stopped for `erasure.stale_minutes` (60) is picked
-  up again. Hooks `DataRights::blockErasure()` (asked again just before executing) and
+  up again. A key name that was missing when the person asked is added on a later run; a stored
+  value is never replaced. Hooks `DataRights::blockErasure()` (asked again just before executing) and
   `onErasureRequested()`; events `ErasureRequested`, `ErasureCancelled` and `ErasureExecuted`,
-  which carries what each registrant did.
+  which carries what each registrant did. `ErasureExecuted` and the audit trail speak only when
+  the status or a result changed, so act on `status` `executed`, in a queued listener.
+- **`fancy-compliance:erasure-close {id} --reason=`** ends one request that can never finish (a
+  lost erasure or app key, a registrant gone for good). The request becomes `closed`, never
+  `executed`; it erases nothing and records the reason.
+- **An old request is never run after a newer one.** When the erasure key changed and the person
+  asked again, the older request is held, even if its key comes back, until you close it.
 - **`fancy_compliance_erasures`**, an append-only audit trail naming the subject only by an
   HMAC pseudonym keyed with **`FANCY_COMPLIANCE_ERASURE_KEY`** (32 bytes or more). Without
   the key, erasure answers 503 and records nothing; with a different one, open requests are
@@ -92,7 +109,8 @@ served until you register a subject resolver. What to do:
   tables go through `ExportWriter::rows()`, one row at a time. On erasure the consent ledger is, by default, kept as
   evidence and re-keyed to the pseudonym, along with the guest rows a login linked
   (`erasure.consents` = `pseudonymise`); `delete` removes it instead. The export holds the same
-  rows. Guest rows of a browser two accounts signed in from are left alone and listed as kept.
+  rows. Guest rows of a browser two accounts signed in from are left alone and listed as kept; the
+  export counts them in `not_included`, with the reason.
 - **Re-authentication before requesting an export or an erasure, on by default**
   (`data_rights.reauth.required`, `window_minutes` 10). The default reads Laravel's
   `password.confirm` timestamp; `DataRights::confirmRecent()` takes the host's own check.
