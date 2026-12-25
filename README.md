@@ -192,8 +192,8 @@ guests here, even with the same id as a member.
 - A guest's decision is carried over when they sign in on that guard, on a session guard in
   `sanctum.guard` when it is a Sanctum guard, or on any guard with the same user table. For a
   guard the package cannot place, list the guards in `fancy-compliance.login_guards`.
-- An API token has no session, so the default re-authentication check answers 423 to an export
-  or erasure request. Give your own with `DataRights::confirmRecent()`.
+- A request with an API token never passes the default re-authentication check: an export or
+  erasure request answers 423. Give your own with `DataRights::confirmRecent()`.
 
 ## Consent history
 
@@ -229,6 +229,11 @@ DataRights::resolveFor(fn (DataSubject $s) => SubjectKeys::of(['user' => Member:
 - **Several guards:** `$r->user()` in your resolver is the person consent is recorded for,
   whatever guard a middleware switched to; see [Several guards](#several-guards). Use it, not
   `Auth::user()`, which can be an admin with the same id as a member.
+- **String ids on MySQL.** A case-insensitive collation (`utf8mb4_unicode_ci`, Laravel's
+  default) also ignores accents, so ids that differ only by case or accent match each other: one
+  person would read, and erase, the other's rows.
+  Use ids that are unique without case and accents (numbers, UUIDs), or give `subject_id` in the
+  consents table a binary collation such as `utf8mb4_bin`.
 - **Subject keys** are strings, numbers, booleans or arrays of them; cast a UUID object to a
   string. A null key is the same as no key. When a person has no consent account at all, say
   `'user' => []`; a missing `user` key makes the ledger report a failure, because it cannot
@@ -424,8 +429,10 @@ DataRights::register(new class implements DataRegistrant {
   its registrants already did stays done, and the person sees that it was closed and can ask
   again. The reason is required and kept in the audit trail, so do not name the person in it. A
   request a worker is running now is refused, and so is one that is only waiting for its day: the
-  command prints its status and due date, and `--force` ends it all the same. A closed request
-  keeps the hash that finds it until an erasure of that person is executed.
+  command prints its status and due date, and `--force` ends it all the same. **Run it where the
+  app's own environment is set:** in a shell without the erasure key, a healthy request looks as
+  if it cannot run, and is closed without `--force`. A closed request keeps the hash that finds
+  it until an erasure of that person is executed; one that a newer request replaced does not.
 - **The consent ledger** (`erasure.consents`): by default its rows are kept as evidence of
   consent, re-keyed to the pseudonym (`subject_type` `erased`), along with the guest rows a
   login linked; `delete` removes them instead. Choosing is a legal decision. The export holds
@@ -433,7 +440,8 @@ DataRights::register(new class implements DataRegistrant {
   to one of them, so they are kept and exported to neither. The erasure lists them as kept, and
   the export counts them under `not_included`, both with the reason. When one of the two is
   erased, these rows are marked `shared` in `linked_from`, which names nobody, so that they are
-  not taken for the other's afterwards. No later erasure removes them; retention does.
+  not taken for the other's afterwards. No later erasure removes them. Retention removes the
+  older ones and keeps the browser's latest row, as it does for everybody.
 - `fancy_compliance_erasures` is the audit trail: append-only, one row per step (requested,
   superseded by a newer request, cancelled, executing, each registrant with its version and counts or its failure, executed or
   partially executed, closed with its reason), naming the person only by pseudonym. A retry that
@@ -467,7 +475,10 @@ DataRights::register(new class implements DataRegistrant {
 Requesting an export or an erasure needs a recent re-authentication. **On by default**
 (`data_rights.reauth.required`); turning it off is your call. Without your own check it reads
 `auth.password_confirmed_at` from the session, which Laravel's `password.confirm` middleware
-writes, against `reauth.window_minutes` (10). Supply your own, a passkey step-up for
+writes, against `reauth.window_minutes` (10). It counts only when the person asking is signed in
+to that same session through a guard with the `session` driver, and never for a request with a
+bearer token. In a test, sign in with `auth()->login($user)`: `actingAs()` puts nobody in the
+session. Supply your own, a passkey step-up for
 example, with `DataRights::confirmRecent(fn (Request $r): bool => ...)`. Without one the
 routes answer `423 {"error":"reauth_required"}`; reading status, downloading and cancelling
 do not ask.

@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 Council change **CC-fancy-0038**, phases 1 to 4 (consent history, retention, export, staged deletion), approved by
 the owner. These are mechanisms that can support a host's obligations; they promise no
 compliance with any law. Have it reviewed by a lawyer before relying on it.
@@ -116,7 +118,8 @@ served until you register a subject resolver. What to do:
   export counts them in `not_included`, with the reason, also after one of the two was erased.
 - **Re-authentication before requesting an export or an erasure, on by default**
   (`data_rights.reauth.required`, `window_minutes` 10). The default reads Laravel's
-  `password.confirm` timestamp; `DataRights::confirmRecent()` takes the host's own check.
+  `password.confirm` timestamp, only from a session the person asking is signed in to and never
+  with an API token; `DataRights::confirmRecent()` takes the host's own check.
 - `DataRights::holdings()`, `export()`, `requestErasure()`, `cancelErasure()`,
   `executeErasure()` for PHP callers. `SubjectKeys::subject()`.
 - Retention policy `fancy-compliance.exports` (expired files; records older than

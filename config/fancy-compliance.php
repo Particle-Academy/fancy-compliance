@@ -141,7 +141,8 @@ return [
         | Requesting an export or an erasure needs a recent re-authentication.
         | ON by default. Without your own check (DataRights::confirmRecent), it
         | reads the session's `auth.password_confirmed_at`, which Laravel's
-        | `password.confirm` middleware writes. Turning it off is your call.
+        | `password.confirm` middleware writes, when the person asking is signed
+        | in to that session; never with an API token. Turning it off is your call.
         */
         'reauth' => [
             'required' => true,

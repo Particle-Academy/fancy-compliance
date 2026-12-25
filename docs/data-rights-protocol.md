@@ -145,7 +145,8 @@ download tokens, guest cookie hashes) and other people's personal data.
 
 `200 {"erasure": ErasureView | null, "graceDays": 30}`: the subject's unfinished
 request when there is one, otherwise the latest. A request that a newer one replaced
-(possible only after the host changed its erasure key) is not shown.
+(possible only after the host changed its erasure key) is not shown, unless it had started
+and still keeps the subject from asking again.
 
 ### `POST {prefix}/erasure`
 

@@ -512,6 +512,55 @@ it('shows the person that a request was closed though its erasure key was lost, 
         ->and(DB::table(REQUESTS)->whereNotNull('subject_hash')->count())->toBe(0);
 });
 
+it('forgets the person of a superseded request when it is closed after the newer one erased them', function (): void {
+    rightsApp();
+    $ada = makeUser();
+    [$old, $new] = twoRequestsUnderTwoKeys($ada);
+    Carbon::setTestNow('2027-01-10 00:00:00');
+    runErasureDue();
+    expect(DB::table(REQUESTS)->where('id', $new)->value('status'))->toBe('executed');
+
+    expect(closeErasure($old, 'Replaced by a newer request.')[0])->toBe(0);
+
+    $row = DB::table(REQUESTS)->where('id', $old)->first();
+    expect($row->status)->toBe('closed')
+        ->and($row->subject_hash)->toBeNull()
+        ->and($row->superseded_by)->toBeNull();
+});
+
+it('never shows a waiting request that a newer one replaced', function (): void {
+    rightsApp();
+    $ada = makeUser();
+    twoRequestsUnderTwoKeys($ada);
+    Carbon::setTestNow('2027-01-10 00:00:00');
+    runErasureDue();
+    // The newer one is done, and is known only under its own key.
+    config(['fancy-compliance.data_rights.erasure.key' => ERASURE_KEY]);
+
+    expect(http('GET', '/fancy-compliance/erasure', null, [], $ada)['body']['erasure'])->toBeNull();
+});
+
+it('shows the partly executed request that keeps the person from asking again', function (): void {
+    rightsApp(['fancy-compliance.data_rights.erasure.grace_days' => 0]);
+    DataRights::register(registrant('app.down', erase: fn () => throw new RuntimeException('down')));
+    $ada = makeUser();
+    $old = postErasure($ada)['body']['erasure']['id'];
+    config(['fancy-compliance.data_rights.erasure.key' => OTHER_ERASURE_KEY, 'fancy-compliance.data_rights.erasure.grace_days' => 30]);
+    Carbon::setTestNow('2026-11-06 12:00:00');
+    $new = postErasure($ada)['body']['erasure']['id'];
+    http('POST', "/fancy-compliance/erasure/{$new}/cancel", [], [], $ada);
+    $shown = fn (): ?array => http('GET', '/fancy-compliance/erasure', null, [], $ada)['body']['erasure'];
+    // Under the newer key nothing stands in the way, so it is what they did last.
+    expect($shown())->toMatchArray(['id' => $new, 'status' => 'cancelled']);
+
+    config(['fancy-compliance.data_rights.erasure.key' => ERASURE_KEY]);
+
+    expect($shown())->toMatchArray(['id' => $old, 'status' => 'partially_executed'])
+        ->and(postErasure($ada)['body']['erasure']['id'])->toBe($old)
+        // They cancelled, so it still does not run.
+        ->and(runErasureDue(['--retry' => true])[1])->toContain('not run');
+});
+
 it('cancels every waiting request of the person, whatever key it was made under', function (string $cancelUnder): void {
     rightsApp();
     hostNotes();

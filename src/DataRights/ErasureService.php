@@ -56,7 +56,8 @@ final class ErasureService
 
     /**
      * A closed one keeps `subject_hash` until an erasure of the person is executed: they are still here, and
-     * must be able to see that it ended, though the erasure key is lost.
+     * must be able to see that it ended, though the erasure key is lost. Not one that was superseded: the newer
+     * request is the one to see, and may have erased them already.
      */
     private const CLOSED = ['subject' => null, 'active_key' => null];
 
@@ -205,6 +206,7 @@ final class ErasureService
                 ->where(fn (Builder $q) => $q->where('status', ErasureRequest::PENDING)->orWhere(fn (Builder $r) => $this->whereResumable($r)))
                 ->update(['status' => ErasureRequest::CLOSED, 'closed_at' => Carbon::now(), 'claim' => null, ...self::CLOSED]) === 1;
             if ($won) {
+                $this->row($request->id)->whereNotNull('superseded_by')->update(self::OVER);
                 $this->audit($request, 'closed', reason: $reason);
             }
 
@@ -230,10 +232,19 @@ final class ErasureService
         return $this->ofPerson($target, static fn (Builder $q) => $q->where('id', $id)->first());
     }
 
-    /** The unfinished request when there is one, otherwise the newest. Never one a newer request replaced. */
+    /**
+     * The unfinished request when there is one, otherwise the newest. One that
+     * a newer request replaced is shown only when it had started and still
+     * keeps the person from asking again.
+     */
     public function latest(DataSubject $target): ?ErasureRequest
     {
+        $key = $this->rights->config()->erasureKey();
+        $started = $key === null ? null : ErasureRequest::query()->where('active_key', Pseudonyms::erasure($target, $key))
+            ->whereNotNull('superseded_by')->whereIn('status', [ErasureRequest::EXECUTING, ErasureRequest::PARTIALLY_EXECUTED])->first();
+
         return $this->ofPerson($target, static fn (Builder $q) => (clone $q)->whereNull('superseded_by')->whereIn('status', self::UNFINISHED)->orderByDesc('requested_at')->first()
+            ?? $started
             ?? $q->whereNull('superseded_by')->orderByDesc('requested_at')->first());
     }
 

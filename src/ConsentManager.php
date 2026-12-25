@@ -79,6 +79,42 @@ final class ConsentManager implements ConsentGate
     }
 
     /**
+     * Whether the request's session is one this person signed in to, on any
+     * session guard. A request can carry one person's token and another's
+     * session, so what the session says is about `$user` only when this is true.
+     * Read from the session itself: a guard can be told who its user is.
+     *
+     * @internal
+     */
+    public function sessionIsOf(Request $request, Authenticatable $user): bool
+    {
+        if (! $request->hasSession() || ! $this->app->bound('auth')) {
+            return false;
+        }
+        $config = $this->app->make('config');
+        $provider = $config->get('auth.guards.'.$this->guard().'.provider');
+        foreach ((array) $config->get('auth.guards', []) as $name => $settings) {
+            if (($settings['driver'] ?? null) !== 'session') {
+                continue;
+            }
+            $guard = $this->app->make('auth')->guard($name);
+            $id = method_exists($guard, 'getName') ? $request->session()->get($guard->getName()) : null;
+            if ((! is_string($id) && ! is_int($id)) || (string) $id !== (string) $user->getAuthIdentifier()) {
+                continue;
+            }
+            // The same id on another guard can be another person.
+            $owner = $guard->user();
+            if ($user instanceof Model
+                ? $owner instanceof Model && $owner->is($user)
+                : $owner !== null && $owner::class === $user::class && $provider !== null && ($settings['provider'] ?? null) === $provider) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Whether a sign-in links a guest's decision to the user: on a guard listed in
      * `fancy-compliance.login_guards`, or, when that is null, on {@see self::guard()},
      * on a session guard Sanctum reads when that is a Sanctum guard, or on any

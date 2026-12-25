@@ -84,8 +84,9 @@ final class DataRightsManager
      * The host's re-authentication check: Laravel's `password.confirm`, a
      * passkey step-up, or anything else. Without one, the default reads the
      * session's `auth.password_confirmed_at` (what `password.confirm` writes)
-     * against `data_rights.reauth.window_minutes`. `$request->user()` is the
-     * same person as in the subject resolver.
+     * against `data_rights.reauth.window_minutes`, and only when that person is
+     * signed in to that session and no bearer token came with the request.
+     * `$request->user()` is the same person as in the subject resolver.
      *
      * @param  callable(Request): bool  $confirmer
      */
@@ -178,7 +179,10 @@ final class DataRightsManager
         if ($this->confirmer !== null) {
             return ($this->confirmer)($this->consent->pinToConsentUser($request)) === true;
         }
-        if (! $request->hasSession()) {
+        // The confirmation is in the session, so the session must be the asking person's own. With a token
+        // it proves nothing about whoever holds the token.
+        $user = $this->consent->user($request);
+        if ($user === null || $request->bearerToken() !== null || ! $this->consent->sessionIsOf($request, $user)) {
             return false;
         }
         $at = $request->session()->get('auth.password_confirmed_at');

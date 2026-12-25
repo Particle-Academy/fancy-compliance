@@ -95,7 +95,9 @@ append-only consent ledger, and a server gate. Its UI is
   never stored; a download moves the generation on with a conditional update, so of two at once
   one wins. Reading must not change it. Never add a signed-URL-only or emailed link.
 - **Re-authentication before requesting an export or an erasure is on by default** and is
-  checked after the authoriser. Status, download and cancel never ask for it.
+  checked after the authoriser. Status, download and cancel never ask for it. The default check
+  trusts the session only when its own login entry is the asking person's
+  (`ConsentManager::sessionIsOf()`): a stolen token can travel with somebody else's session.
 - **No raw subject at rest in the data-rights tables.** Exports store a keyed hash and hold
   the subject encrypted only until built; erasure requests hold it encrypted only while they
   can still run, with a hash of it under the app key (`ErasureService::OVER` clears both, and

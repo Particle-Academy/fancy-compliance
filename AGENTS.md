@@ -80,8 +80,11 @@ find it with `search-backend-packages` (stack `php`). The UI half is
   If token users come from a `database` provider or another model class, set
   `fancy-compliance.guard`.
   In a resolver use `$r->user()`, never `Auth::user()`.
-- **API tokens have no session**, so register `DataRights::confirmRecent()` or an export or
-  erasure request answers 423.
+- **The default re-authentication check needs the person's own session.** With an API token an
+  export or erasure request answers 423: register `DataRights::confirmRecent()`. In a test, use
+  `auth()->login($user)`, not `actingAs()`.
+- **On MySQL, string ids that differ only by case or accent match each other** under the default
+  collation. Use numbers or UUIDs, or a binary collation on `subject_id`.
 - Re-authentication before an export or erasure request is on by default; without
   it the routes answer `423 {"error":"reauth_required"}`.
 
