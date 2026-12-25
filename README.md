@@ -173,6 +173,20 @@ your traffic. Add one in `routes.middleware`, for example `['web', 'throttle:30,
 Agents may read consent state but never record or withdraw consent for a person; this
 package ships no agent tool that writes. The rule for agents is in [AGENTS.md](./AGENTS.md).
 
+## Several guards
+
+One guard says whose consent this is: `fancy-compliance.guard`, or the default guard your app
+boots with when that is null. Consent, history, exports and erasures all read it, also on a
+page behind `auth:admin`. Somebody signed in on another guard is a guest here, even with the
+same id as a member.
+
+- If the people who give consent sign in on another guard, or only by API token, set
+  `fancy-compliance.guard` to it.
+- A guest's decision is carried over when they sign in on that guard. For a Sanctum guard, on
+  the session guards in `sanctum.guard`. For another kind of token guard, list the session
+  guards those people sign in through in `fancy-compliance.login_guards`, and only guards that
+  sign in the same people.
+
 ## Consent history
 
 A person can see every decision they made: `GET /fancy-compliance/history` (route name
@@ -204,9 +218,9 @@ DataRights::authorize(fn (DataSubject $actor, DataSubject $target, string $right
 DataRights::resolveFor(fn (DataSubject $s) => SubjectKeys::of(['user' => Member::find($s->id)?->auth_id]));
 ```
 
-- **Several guards:** the `$request` your resolver gets, and the consent guard everywhere in
-  data rights, is `fancy-compliance.guard` (or the default guard your app booted with). An admin
-  signed in on another guard is nobody here, even with the same id as a member.
+- **Several guards:** `$r->user()` in your resolver reads the consent guard, whatever guard a
+  middleware switched to; see [Several guards](#several-guards). An admin signed in on another
+  guard is nobody here, even with the same id as a member.
 - **Subject keys** are strings, numbers, booleans or arrays of them; cast a UUID object to a
   string. A null key is the same as no key. When a person has no consent account at all, say
   `'user' => []`; a missing `user` key makes the ledger report a failure, because it cannot

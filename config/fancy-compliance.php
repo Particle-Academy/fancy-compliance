@@ -66,12 +66,22 @@ return [
     ],
 
     /*
-    | The guard whose user is the subject when someone is signed in. Null is the
-    | default guard. If your app has several, set it: somebody signed in on
-    | another guard is a different person, even with the same id. Data-rights
-    | routes and the login link read only this guard.
+    | The guard whose user is the subject when someone is signed in. Null is
+    | the default guard your app boots with. Somebody signed in on another
+    | guard is a different person, even with the same id, and is a guest here.
+    | `auth:admin` does not change it. If your members sign in only by API
+    | token, name that guard.
     */
     'guard' => null,
+
+    /*
+    | The guards whose sign-in carries a guest's decision over to the user.
+    | Null is the guard above; for a Sanctum guard it is the session guards in
+    | `sanctum.guard`. List them when your guard is another kind of token
+    | guard, whose people sign in through a session guard. Name only guards
+    | that sign in the same people.
+    */
+    'login_guards' => null,
 
     /*
     | The record and withdraw routes. They are POSTs and sit in your `web`

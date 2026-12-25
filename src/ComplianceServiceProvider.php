@@ -32,6 +32,7 @@ use Inertia\Inertia;
 
 final class ComplianceServiceProvider extends ServiceProvider
 {
+    /** Read at boot, because an admin panel or `auth:admin` switches the default while it handles a request. */
     private ?string $defaultGuard = null;
 
     public function register(): void
@@ -61,7 +62,6 @@ final class ComplianceServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        // Read here, because an admin panel may switch the default while it handles a request.
         $this->defaultGuard = (string) $this->app->make('config')->get('auth.defaults.guard', 'web');
         $this->loadMigrations();
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'fancy-compliance');
@@ -123,7 +123,7 @@ final class ComplianceServiceProvider extends ServiceProvider
         // even with the same id.
         $this->app->make('events')->listen(Login::class, function (Login $event): void {
             $consent = $this->app->make(ConsentManager::class);
-            if ($event->guard === $consent->guard()) {
+            if (in_array($event->guard, $consent->loginGuards(), true)) {
                 $consent->linkGuestToUser($this->app->make('request'), $event->user);
             }
         });
