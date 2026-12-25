@@ -303,3 +303,25 @@ function exportOf(User $user): array
 {
     return json_decode(rawHttp('GET', downloadPath(postExport($user)['body']['export']), $user)['content'], true, flags: JSON_THROW_ON_ERROR);
 }
+
+/** Members on `web` and `portal`, staff on `admin` with a table of their own. */
+function twoKindsOfUser(): array
+{
+    return [
+        'auth.defaults.guard' => 'web',
+        'auth.guards' => ['web' => ['provider' => 'users'], 'portal' => ['provider' => 'users'], 'admin' => ['provider' => 'staff']],
+        'auth.providers' => ['users' => ['model' => User::class], 'staff' => ['model' => User::class]],
+    ];
+}
+
+/** Extends the member model but has its own table, so its ids are other people. */
+function staffMember(int $id): User
+{
+    $staff = new class extends User
+    {
+        protected $table = 'staff';
+    };
+    $staff->id = $id;
+
+    return $staff;
+}

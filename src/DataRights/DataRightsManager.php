@@ -84,7 +84,8 @@ final class DataRightsManager
      * The host's re-authentication check: Laravel's `password.confirm`, a
      * passkey step-up, or anything else. Without one, the default reads the
      * session's `auth.password_confirmed_at` (what `password.confirm` writes)
-     * against `data_rights.reauth.window_minutes`.
+     * against `data_rights.reauth.window_minutes`. `$request->user()` is the
+     * same person as in the subject resolver.
      *
      * @param  callable(Request): bool  $confirmer
      */
@@ -144,17 +145,17 @@ final class DataRightsManager
 
     /**
      * Who the host says is asking. The resolver gets a copy of the request
-     * whose `$request->user()` reads the guard consent is recorded for
-     * (`fancy-compliance.guard`, or the default the app booted with), so
-     * somebody signed in on another guard is not taken for the person with
-     * the same id. `$request->user('other')` still reads the guard it names.
+     * whose `$request->user()` is the person consent is recorded for
+     * ({@see ConsentManager::user()}), so an API-token member is known and
+     * staff are not taken for the member with the same id.
+     * `$request->user('other')` still reads the guard it names.
      */
     public function subjectFor(Request $request): ?DataSubject
     {
         if ($this->subjects === null) {
             return null;
         }
-        $subject = ($this->subjects)($this->consent->pinToConsentGuard($request));
+        $subject = ($this->subjects)($this->consent->pinToConsentUser($request));
         if ($subject !== null && ! $subject instanceof DataSubject) {
             throw new UnexpectedValueException('The DataRights subject resolver must return a DataSubject or null.');
         }
@@ -175,7 +176,7 @@ final class DataRightsManager
     public function confirmsRecent(Request $request): bool
     {
         if ($this->confirmer !== null) {
-            return ($this->confirmer)($request) === true;
+            return ($this->confirmer)($this->consent->pinToConsentUser($request)) === true;
         }
         if (! $request->hasSession()) {
             return false;

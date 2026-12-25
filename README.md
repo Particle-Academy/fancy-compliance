@@ -179,16 +179,21 @@ package ships no agent tool that writes. The rule for agents is in [AGENTS.md](.
 ## Several guards
 
 One guard says whose consent this is: `fancy-compliance.guard`, or the default guard your app
-boots with when that is null. Consent, history, exports and erasures all read it, also on a
-page behind `auth:admin`. Somebody signed in on another guard is a guest here, even with the
-same id as a member.
+boots with when that is null. With it null, people signed in another way, such as by API token,
+count too when they come from the same user table. Consent, history, exports and erasures all
+use the same answer, also on a page behind `auth:admin`. Staff with a table of their own are
+guests here, even with the same id as a member.
 
-- If the people who give consent sign in on another guard, or only by API token, set
-  `fancy-compliance.guard` to it.
-- A guest's decision is carried over when they sign in on that guard. For a Sanctum guard, on
-  the session guards in `sanctum.guard`. For another kind of token guard, list the session
-  guards those people sign in through in `fancy-compliance.login_guards`, and only guards that
-  sign in the same people.
+- If the people who give consent sign in on a guard that is not your default, set
+  `fancy-compliance.guard` to it. Then only that guard counts.
+- If token users come from a `database` provider or another model class, set
+  `fancy-compliance.guard`.
+- Name a Sanctum guard only if everybody it signs in is the same kind of user.
+- A guest's decision is carried over when they sign in on that guard, on a session guard in
+  `sanctum.guard` when it is a Sanctum guard, or on any guard with the same user table. For a
+  guard the package cannot place, list the guards in `fancy-compliance.login_guards`.
+- An API token has no session, so the default re-authentication check answers 423 to an export
+  or erasure request. Give your own with `DataRights::confirmRecent()`.
 
 ## Consent history
 
@@ -221,9 +226,9 @@ DataRights::authorize(fn (DataSubject $actor, DataSubject $target, string $right
 DataRights::resolveFor(fn (DataSubject $s) => SubjectKeys::of(['user' => Member::find($s->id)?->auth_id]));
 ```
 
-- **Several guards:** `$r->user()` in your resolver reads the consent guard, whatever guard a
-  middleware switched to; see [Several guards](#several-guards). An admin signed in on another
-  guard is nobody here, even with the same id as a member.
+- **Several guards:** `$r->user()` in your resolver is the person consent is recorded for,
+  whatever guard a middleware switched to; see [Several guards](#several-guards). Use it, not
+  `Auth::user()`, which can be an admin with the same id as a member.
 - **Subject keys** are strings, numbers, booleans or arrays of them; cast a UUID object to a
   string. A null key is the same as no key. When a person has no consent account at all, say
   `'user' => []`; a missing `user` key makes the ledger report a failure, because it cannot

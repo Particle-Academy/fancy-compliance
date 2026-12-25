@@ -53,6 +53,44 @@ it('never answers an admin with the data of the member who has the same id', fun
     'guard set in the config' => [['auth.defaults.guard' => 'admin', 'fancy-compliance.guard' => 'web'], 'admin'],
 ]);
 
+it('lets a member who calls with an API token export and erase, and nobody else with that id', function (string $who, array $config, bool $allowed): void {
+    rightsApp([...twoKindsOfUser(), ...$config]);
+    $member = makeUser('Ada');
+    seedConsents($member);
+    // `auth:sanctum` makes the token guard the default; nobody is signed in on `web`.
+    config(['auth.defaults.guard' => 'sanctum']);
+    $token = ['sanctum' => $who === 'member' ? $member : staffMember($member->id)];
+
+    expect(guardedHttp('GET', '/fancy-compliance/history', $token)['status'])->toBe($allowed ? 200 : 401)
+        ->and(consent()->allows('analytics'))->toBeFalse()
+        ->and(consent()->subject(app('request'))?->id)->toBe($allowed ? (string) $member->id : null);
+    $export = guardedHttp('POST', '/fancy-compliance/exports', $token);
+    $erasure = guardedHttp('POST', '/fancy-compliance/erasure', $token);
+
+    expect([$export['status'], $erasure['status']])->toBe($allowed ? [202, 202] : [401, 401])
+        ->and(DB::table('fancy_compliance_exports')->count())->toBe($allowed ? 1 : 0)
+        ->and(DB::table('fancy_compliance_erasure_requests')->count())->toBe($allowed ? 1 : 0);
+})->with([
+    'a member' => ['member', [], true],
+    'staff with a table of their own' => ['staff', [], false],
+    'a member, when another guard is named' => ['member', ['fancy-compliance.guard' => 'web'], false],
+]);
+
+it('asks the re-authentication check about the member, not the staff on the switched guard', function (): void {
+    rightsApp([...twoKindsOfUser(), 'fancy-compliance.data_rights.reauth.required' => true]);
+    $member = makeUser('Ada');
+    $asked = [];
+    DataRights::confirmRecent(function (Request $r) use (&$asked): bool {
+        $asked[] = $r->user();
+
+        return true;
+    });
+    config(['auth.defaults.guard' => 'admin']);
+    guardedHttp('POST', '/fancy-compliance/erasure', ['web' => $member, 'admin' => staffMember($member->id)]);
+
+    expect($asked)->toBe([$member]);
+});
+
 it('reads the consent guard in Consent::history(), not a switched default', function (): void {
     complianceApp(['auth.defaults.guard' => 'web']);
     $ada = makeUser();

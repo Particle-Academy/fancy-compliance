@@ -49,8 +49,9 @@ final class TestApp
      * @param  array<string, list<string>>|null  $kernelGroups  when given, a real HTTP kernel
      *                                                          owns the middleware groups, as in a Laravel 11+ app
      * @param  bool  $attach  join a database and disk another process made, instead of making fresh ones
+     * @param  list<\Illuminate\Support\ServiceProvider>  $providers  the host's own, registered after this package's
      */
-    public static function boot(array $config = [], string $env = 'testing', ?array $kernelGroups = null, bool $attach = false): Application
+    public static function boot(array $config = [], string $env = 'testing', ?array $kernelGroups = null, bool $attach = false, array $providers = []): Application
     {
         $connection = self::connection();
         self::close();
@@ -106,6 +107,9 @@ final class TestApp
         $repository->set('fancy-compliance.data_rights.erasure.key', 'base64:'.base64_encode(str_repeat('e', 32)));
         foreach ($config as $key => $value) {
             $repository->set($key, $value);
+        }
+        foreach ($providers as $provider) {
+            $app->register($provider);
         }
 
         if (self::driver() !== 'sqlite') {

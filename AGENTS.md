@@ -71,7 +71,13 @@ find it with `search-backend-packages` (stack `php`). The UI half is
 - **SQL Server is not supported**: its unique indexes allow one null.
 - **Large tables:** write them with `$w->rows('orders', $query->lazyById())`. `max_bytes` is
   20 MB, which works at a `memory_limit` of 128M.
-- **Several guards:** set `fancy-compliance.guard` to the one the people who consent sign in on.
+- **Several guards:** if the people who consent do not sign in on the default guard, set
+  `fancy-compliance.guard`. API-token users from the same user table count without it.
+  If token users come from a `database` provider or another model class, set
+  `fancy-compliance.guard`.
+  In a resolver use `$r->user()`, never `Auth::user()`.
+- **API tokens have no session**, so register `DataRights::confirmRecent()` or an export or
+  erasure request answers 423.
 - Re-authentication before an export or erasure request is on by default; without
   it the routes answer `423 {"error":"reauth_required"}`.
 

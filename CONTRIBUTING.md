@@ -129,8 +129,8 @@ append-only consent ledger, and a server gate. Its UI is
   `TemporaryFile::sweep()` deletes old ones by that name.
 - **A disk call that returns false is a failure** (Laravel's disks do that by default). A file
   that could not be deleted keeps its `path`, so the next run tries again.
-- **Only the consent guard names a person**, here as in the login link
-  (`ConsentManager::pinToConsentGuard()`).
+- **`ConsentManager::user()` is the only answer to "who is signed in here".** The host's
+  callbacks get a request pinned to it (`pinToConsentUser()`); never read `$request->user()`.
 - **Migrations are loaded, never published**, one file at a time, skipping any the host has a
   copy of under the same name after the date. Time columns are `dateTime`, not `timestamp`: an
   old MySQL or MariaDB gives the first `timestamp` of a table an ON UPDATE. The consents table

@@ -29,8 +29,9 @@ served until you register a subject resolver. What to do:
    it. In a multi-tenant app, delete it and add the package's folder,
    `vendor/particle-academy/fancy-compliance/database/migrations`, to the paths your tenancy
    package migrates each tenant from.
-3. If people sign in on more than one guard, set `fancy-compliance.guard`, and
-   `fancy-compliance.login_guards` if a sign-in on another one is the same person.
+3. If the people who give consent do not sign in on your default guard, set
+   `fancy-compliance.guard`. If token users come from a `database` provider or another model
+   class, set `fancy-compliance.guard`.
 4. To turn exports and erasures on, in this order: register `DataRights::subjects()`, and
    `resolveFor()` if your consent rows are not under the same id; register a registrant for
    every table of yours that holds personal data; set `FANCY_COMPLIANCE_ERASURE_KEY` and back
@@ -144,6 +145,15 @@ served until you register a subject resolver. What to do:
 - **Docs:** `AGENTS.md` is now the guide to using this package (install, its entries on the Fancy MCP catalog server, API essentials, traps). The contributor notes it held moved to `CONTRIBUTING.md`, and `CLAUDE.md` is now a symlink to it. The README points to the MCP server and to `AGENTS.md`. No code changed; nothing to do.
 - CI: re-pin org third-party allowlist to 2614224
 - CI: the test suite also runs on PostgreSQL 17 and MySQL 8.4. No code for consumers.
+- **Fewer users of another guard count as the same person.** One must also have the same auth
+  identifier column as your members, and one that is not an Eloquent model must be of exactly
+  the same class. **Consumer action:** none, unless you have such users: set
+  `fancy-compliance.guard`.
+
+### Fixed
+
+- **A default guard that a later service provider sets is now used** when an earlier one had
+  already called this package while the app booted.
 
 ## [0.1.3] - 2026-12-25
 
@@ -158,22 +168,26 @@ served until you register a subject resolver. What to do:
     followed the guard the middleware switched to. Admin 1 got member 1's consent, and a
     decision recorded there went into member 1's ledger.
 
-  Both now use only the guard whose user is the subject: `fancy-compliance.guard`, or the
-  default guard your app boots with when that is null.
+  Consent now belongs to the user of one guard: `fancy-compliance.guard`, or the default guard
+  your app boots with when that is null. With it null, people signed in another way, such as
+  by API token, still count when they come from the same user table.
 
-  **Consumer action:** update. With one guard, nothing else. Otherwise:
-  - If the people who give consent sign in on a guard that is not your default, or only by API
-    token, set `fancy-compliance.guard` to it. Until you do, they are treated as guests.
-  - Sanctum needs no setting: sign-ins on the guards in `sanctum.guard` are linked. If
-    `fancy-compliance.guard` is another kind of token guard, list the session guards those
-    people sign in through in `fancy-compliance.login_guards`.
+  **Consumer action:** update. If all your users are in one table, nothing else, with or
+  without API tokens. Otherwise:
+  - If the people who give consent sign in on a guard that is not your default, set
+    `fancy-compliance.guard` to it. Until you do, they are treated as guests.
+  - If you name a Sanctum guard, everybody it signs in must be the same kind of user: with two
+    kinds, or with a staff guard in `sanctum.guard`, equal ids are still mixed up.
+  - If middleware changes your default guard, per tenant for example, set
+    `fancy-compliance.guard` in the same place.
   - If you had several guards, look in the ledger for rows whose user did not decide or sign
     in at that time. Sign-in links have the action `link`.
 
 ### Added
 
 - `fancy-compliance.login_guards`: the guards whose sign-in links a guest's decision. Null
-  chooses as described above, so you only need it for a custom token guard.
+  works them out, so you only need it for a guard the package cannot place, such as a custom
+  token guard without a user provider.
 
 ## [0.1.2] - 2026-11-07
 
