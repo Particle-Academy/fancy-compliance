@@ -251,6 +251,33 @@ it('does not link a guest decision to a user when somebody signs in on another g
     'another guard than the configured one' => [['auth.defaults.guard' => 'admin', 'fancy-compliance.guard' => 'web'], 'admin', false],
     'the default guard' => [['auth.defaults.guard' => 'web'], 'web', true],
     'the configured guard' => [['auth.defaults.guard' => 'web', 'fancy-compliance.guard' => 'members'], 'members', true],
+    'the session guard behind a Sanctum guard' => [['fancy-compliance.guard' => 'sanctum', 'auth.guards.sanctum.driver' => 'sanctum', 'sanctum.guard' => ['members']], 'members', true],
+    'Sanctum without its config file' => [['fancy-compliance.guard' => 'sanctum', 'auth.guards.sanctum.driver' => 'sanctum'], 'web', true],
+    'a guard Sanctum does not read' => [['fancy-compliance.guard' => 'sanctum', 'auth.guards.sanctum.driver' => 'sanctum', 'sanctum.guard' => ['members']], 'admin', false],
+    'a listed sign-in guard' => [['fancy-compliance.guard' => 'token', 'fancy-compliance.login_guards' => ['web']], 'web', true],
+    'a guard that is not listed' => [['fancy-compliance.guard' => 'token', 'fancy-compliance.login_guards' => ['web']], 'admin', false],
+]);
+
+it('reads and records only the consent of the person on its own guard, even on a page behind another one', function (array $config): void {
+    complianceApp(['auth.defaults.guard' => 'web', ...$config]);
+    $member = makeUser();
+    makeRequest('POST', '/', [], $member);
+    consent()->record(['analytics'], 'banner');
+
+    // `auth:admin` makes `admin` the default guard for the request, and admin 1 has the same id.
+    config()->set('auth.defaults.guard', 'admin');
+    makeRequest('POST', '/admin')->setUserResolver(fn (?string $guard = null) => ($guard ?? config('auth.defaults.guard')) === 'admin' ? $member : null);
+    expect(consent()->allows('analytics'))->toBeFalse()
+        ->and(consent()->state()->needsConsent())->toBeTrue();
+    consent()->record([], 'preferences');
+
+    makeRequest('GET', '/', [], $member);
+    expect(consent()->allows('analytics'))->toBeTrue()
+        ->and(ledgerRows())->toHaveCount(2)
+        ->and(ledgerRows()[1]->subject_type)->toBe('guest');
+})->with([
+    'with the default guard' => [[]],
+    'with the guard named' => [['fancy-compliance.guard' => 'web']],
 ]);
 
 it('does not let an older guest decision overwrite a newer one the user made', function (): void {

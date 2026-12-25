@@ -31,7 +31,35 @@ final class ConsentManager implements ConsentGate
 
     private const NEW_TOKEN = 'fancy-compliance.new-guest-token';
 
-    public function __construct(private readonly Container $app) {}
+    /** @param string $defaultGuard the default guard the app booted with, before anything switched it */
+    public function __construct(private readonly Container $app, private readonly string $defaultGuard = 'web') {}
+
+    /** The guard whose user is the subject: `fancy-compliance.guard`, or the default the app booted with. */
+    public function guard(): string
+    {
+        return (string) ($this->config('guard') ?? $this->defaultGuard);
+    }
+
+    /**
+     * The guards whose sign-in links a guest's decision: `fancy-compliance.login_guards`,
+     * or {@see self::guard()}. A Sanctum guard never signs anybody in itself, so
+     * for one it is the session guards Sanctum reads (`sanctum.guard`).
+     *
+     * @return list<string>
+     */
+    public function loginGuards(): array
+    {
+        $guards = $this->config('login_guards');
+        if ($guards === null) {
+            $config = $this->app->make('config');
+            $guard = $this->guard();
+            $guards = $config->get("auth.guards.{$guard}.driver") === 'sanctum'
+                ? $config->get('sanctum.guard', ['web'])
+                : $guard;
+        }
+
+        return array_values(array_filter((array) $guards, is_string(...)));
+    }
 
     public function categories(): Categories
     {
@@ -150,7 +178,7 @@ final class ConsentManager implements ConsentGate
     /** Who this request's consent belongs to, or null for a guest who has never decided. */
     public function subject(Request $request): ?Subject
     {
-        $user = $request->user($this->config('guard'));
+        $user = $request->user($this->guard());
         if ($user instanceof Authenticatable) {
             return Subject::user($user->getAuthIdentifier());
         }

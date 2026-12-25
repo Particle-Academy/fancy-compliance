@@ -14,16 +14,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
-- **A sign-in on another guard could change a different person's consent.** On login, a
-  guest's decision is linked to the person who signs in. That happened for every guard, so
-  in an app with, say, a `web` and an `admin` guard, an admin with id 1 signing in linked
-  that browser's guest decision to user 1, and could turn user 1's refusal into a consent.
-  It now happens only for the guard whose user is the subject: `fancy-compliance.guard`, or
-  your default guard when that is null.
-  **Consumer action:** update. With one guard, nothing else. If the people who give consent
-  sign in on a guard that is not your default, set `fancy-compliance.guard` to it; until you
-  do, their guest decision is not linked and they are asked again. If you had several guards,
-  look for ledger rows with the action `link` whose user never signed in at that time.
+- **Somebody signed in on another guard could read and change a different person's consent.**
+  In an app with several guards, say `web` for members and `admin` for staff, admin 1 was
+  taken for member 1 in two places:
+  - **On sign-in.** A guest's decision is linked to the person who signs in, and that happened
+    for every guard. Admin 1 signing in could turn member 1's refusal into a consent.
+  - **On a page behind `auth:admin`.** With `fancy-compliance.guard` null, the consent check
+    followed the guard the middleware switched to. Admin 1 got member 1's consent, and a
+    decision recorded there went into member 1's ledger.
+
+  Both now use only the guard whose user is the subject: `fancy-compliance.guard`, or the
+  default guard your app boots with when that is null.
+
+  **Consumer action:** update. With one guard, nothing else. Otherwise:
+  - If the people who give consent sign in on a guard that is not your default, or only by API
+    token, set `fancy-compliance.guard` to it. Until you do, they are treated as guests.
+  - Sanctum needs no setting: sign-ins on the guards in `sanctum.guard` are linked. If
+    `fancy-compliance.guard` is another kind of token guard, list the session guards those
+    people sign in through in `fancy-compliance.login_guards`.
+  - If you had several guards, look in the ledger for rows whose user did not decide or sign
+    in at that time. Sign-in links have the action `link`.
+
+### Added
+
+- `fancy-compliance.login_guards`: the guards whose sign-in links a guest's decision. Null
+  chooses as described above, so you only need it for a custom token guard.
 
 ## [0.1.2] - 2026-11-07
 
