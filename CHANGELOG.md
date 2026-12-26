@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Docs:** the re-authentication section says to invalidate the session at sign-out, because
+  `auth()->logout()` alone keeps Laravel's password confirmation for the next person in that
+  browser. No code changed. **What to do:** check your sign-out calls
+  `$request->session()->invalidate()`; Laravel's starter kits already do.
+
 ## [0.2.0] - 2026-12-25
 
 Council change **CC-fancy-0038**, phases 1 to 4 (consent history, retention, export, staged deletion), approved by

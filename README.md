@@ -483,6 +483,11 @@ example, with `DataRights::confirmRecent(fn (Request $r): bool => ...)`. Without
 routes answer `423 {"error":"reauth_required"}`; reading status, downloading and cancelling
 do not ask.
 
+**Clear the session when someone signs out.** `auth()->logout()` alone leaves
+`auth.password_confirmed_at` behind, so the next person to sign in in that browser would count as
+just confirmed. Call `$request->session()->invalidate()` and then
+`$request->session()->regenerateToken()` after it, as Laravel's own starter kits do.
+
 ### Agents
 
 Agents may read export and erasure status but never request an erasure or download an

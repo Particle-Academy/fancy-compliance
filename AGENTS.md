@@ -83,6 +83,8 @@ find it with `search-backend-packages` (stack `php`). The UI half is
 - **The default re-authentication check needs the person's own session.** With an API token an
   export or erasure request answers 423: register `DataRights::confirmRecent()`. In a test, use
   `auth()->login($user)`, not `actingAs()`.
+- **Sign-out must call `$request->session()->invalidate()`.** `auth()->logout()` alone keeps the
+  password confirmation, and the next person to sign in in that browser would inherit it.
 - **On MySQL, string ids that differ only by case or accent match each other** under the default
   collation. Use numbers or UUIDs, or a binary collation on `subject_id`.
 - Re-authentication before an export or erasure request is on by default; without
